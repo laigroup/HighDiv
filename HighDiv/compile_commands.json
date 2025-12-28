@@ -1,0 +1,53 @@
+[
+  {
+    "arguments": [
+      "/usr/bin/g++",
+      "-g",
+      "-O0",
+      "-Wall",
+      "-std=c++20",
+      "-I../venv/include/",
+      "-c",
+      "-o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/build/main/main.o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/src/main/main.cpp"
+    ],
+    "directory": "/home/mok/work_space/HighDiv2025/HighDiv",
+    "file": "/home/mok/work_space/HighDiv2025/HighDiv/src/main/main.cpp",
+    "output": "/home/mok/work_space/HighDiv2025/HighDiv/build/main/main.o"
+  },
+  {
+    "arguments": [
+      "/usr/bin/g++",
+      "-g",
+      "-O0",
+      "-Wall",
+      "-std=c++20",
+      "-I../venv/include/",
+      "-c",
+      "-o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/build/sampler/liasampler.o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/src/sampler/liasampler.cpp"
+    ],
+    "directory": "/home/mok/work_space/HighDiv2025/HighDiv",
+    "file": "/home/mok/work_space/HighDiv2025/HighDiv/src/sampler/liasampler.cpp",
+    "output": "/home/mok/work_space/HighDiv2025/HighDiv/build/sampler/liasampler.o"
+  },
+  {
+    "arguments": [
+      "/usr/bin/g++",
+      "-g",
+      "-O0",
+      "-Wall",
+      "-std=c++20",
+      "-I../venv/include/",
+      "-c",
+      "-o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/build/sampler/sampler.o",
+      "/home/mok/work_space/HighDiv2025/HighDiv/src/sampler/sampler.cpp"
+    ],
+    "directory": "/home/mok/work_space/HighDiv2025/HighDiv",
+    "file": "/home/mok/work_space/HighDiv2025/HighDiv/src/sampler/sampler.cpp",
+    "output": "/home/mok/work_space/HighDiv2025/HighDiv/build/sampler/sampler.o"
+  }
+]
