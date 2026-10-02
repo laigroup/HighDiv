@@ -192,6 +192,7 @@ void context::copy(context& src_ctx, context& dst_ctx, bool override_base) {
 context::~context() {
     flush();
     m_asserted_formulas.finalize();
+    delete m_ls_sampler;
 }
 
 void context::copy_plugins(context& src, context& dst) {
@@ -3566,17 +3567,19 @@ lbool context::setup_and_check(bool reset_cancel) {
         TRACE("before_search", display(tout););
 
         if (m_fparams.m_ls_sampling) {  // sampling flag
-            expr_bool_var_map(m_ls_sampler);
-            m_ls_sampler->build_instance(clauses_vec, m.last_CDCL_model);
-            m_ls_sampler->ls_sampling();
-            if (m_ls_sampler->_best_found_cost == 0) {
-                try {
+            if (inconsistent()) return check_finalize(l_false);
+            try {
+                expr_bool_var_map(m_ls_sampler);
+                m_ls_sampler->build_instance(clauses_vec, m.last_CDCL_model);
+                if (m_ls_sampler->ls_sampling()) {
                     m_model_generator->reset();
                     m_proto_model = m_model_generator->mk_model_sampling(m_ls_sampler);
-                } catch (default_exception& ex) {
-                    return check_finalize(l_undef);
+                    return check_finalize(l_true);
                 }
-                return check_finalize(l_true);
+            } catch (const std::exception&) {
+                // Inputs outside the sampler's finite arithmetic domain remain
+                // available to CDCL(T); they are not local-search models.
+                return check_finalize(l_undef);
             }
             return check_finalize(l_undef);
         } else {

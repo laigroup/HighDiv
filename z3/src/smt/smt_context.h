@@ -184,7 +184,7 @@ namespace smt {
 #else
         u_map<bool_var>             m_expr2bool_var;
 #endif
-        std::vector<std::vector<int>>            clauses_vec;   //记录子句信息
+        std::vector<std::vector<int>>            clauses_vec;
         ptr_vector<expr>            m_bool_var2expr;         // bool_var -> expr
         signed_char_vector          m_assignment;  //!< mapping literal id -> assignment lbool
         vector<watch_list>          m_watches;     //!< per literal

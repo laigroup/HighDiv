@@ -14,67 +14,30 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <limits>
 #include <random>
 #include <set>
 #include <stack>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 
 #include "Interval.h"
 #include "lia_Array.h"
 #include "util/debug.h"
 #include "util/trace.h"
 
-#define EQ2INEQ_BUILD_TABLE
-#define CDCL_INTERVAL
-#define INTERVAL_MOVE
-
-#define BUILD_OCCS_CLOSURES
-
-// #define INIT_VAR_V1 // initialize all variables to zero
-// #define INIT_VAR_V2 // initialize all variables using CDCL(T) guidance
-// #define INIT_VAR_V3 // initialize all variables using reverse CDCL(T) guidance
-// #define INIT_VAR_V4 // initialize all variables randomly
-#define BAM_V1 // movement after removing probabilities
-// #define BAM_V2 // original CM operator
-
-
-// #define BIT_GUIDED
-// #define CALC_DIVERSE_SAMPLE
-// #define PROB_GUIDED
-
 // #define DEBUG
 // #define VERBOSE
 
-// #define PRINT_PAR_SAMPLES
-// #define PRINT_INTERVAL
 // #define PRINT_OCCS
-// #define PRINT_UNCOV_BITS
-// #define PRINT_BIT_GAIN
-
-// #define PRINT_PROGRESS
-// #define SHOW_PROGRESS_BAR
 
 #define SAMPLER_TRACE(CODE) TRACE("sampler", CODE)
-#define SAMPLER_CTRACE(COND, CODE) CTRACE("sampler", COND, CODE)
 
 namespace sampler {
-
-typedef std::vector<__int128_t> SampleBitSet;
-
-struct Hash {
-    std::size_t operator()(__int128_t x) const {
-        return static_cast<std::size_t>(x ^ (x >> 64));
-    }
-};
 
 const __int128_t max_int = __int128_t(INT64_MAX) * __int128_t(INT64_MAX);
 const int64_t pos_inf_64 = INT64_MAX;
 const int64_t neg_inf_64 = INT64_MIN;
-const int32_t pos_inf_32 = INT32_MAX;
-const int32_t neg_inf_32 = INT32_MIN;
-const int16_t pos_inf_16 = INT16_MAX;
-const int16_t neg_inf_16 = INT16_MIN;
 
 struct lit {
     std::vector<int> pos_coff_var_idx;  // index of positive coefficient variables
@@ -87,7 +50,6 @@ struct lit {
     bool is_equal = false;              // true means a-b-k==0, else a-b-k<=0
     int equal_pair = -1;
     bool is_lia_lit = false;  // true means this is a lia lit
-    uint64_t sat_steps_count = 0;
 };
 
 struct variable {
@@ -110,7 +72,6 @@ struct variable {
     int64_t s_lower_bound = neg_inf_64;
     int64_t s_upper_bound = pos_inf_64;
     int occs = 0;
-    // bool init_to_zero = false;
     bool in_occs_closure = false;
     bool in_equal_closure = false;
 };
@@ -140,67 +101,49 @@ class ls_sampler {
     // intervals
     std::vector<Interval> _vars_initialization_intervals;
 
-    // strategy
-    bool bit_guided = false;
-
     // CDCL(T) model
     std::unordered_map<std::string, std::string> last_cdcl_model;
 
-    // params
-    unsigned _random_seed;
     /* statistic */
     // variables
     uint64_t _num_vars;
-    uint64_t _num_lia_vars;
     // literals
     uint64_t _num_lits;  // the number of literals read in from Z3
-    int _num_lia_lits;   // the number of lia literals
     int _num_bool_lits;  // the number of boolean literals
     // clauses
     uint64_t _num_clauses;  // the number of clauses
     uint64_t _num_opt = 0;  // the number of vars in all literals, which is the max number of operations
 
-    /* sampling */
-    // out put
-    std::ofstream samples_file;
-    std::ofstream verify_file;
-
     /* internal data structure */
     // variables
     int _lia_var_idx_with_most_lits;
     std::vector<variable> _resolution_vars;  // or vars/if vars/ boolean vars
-    std::vector<int> _lia_var_vec;           // lia vars index in _resolution_vars
     std::vector<int> _bool_var_vec;          // boolean vars index in _resolution_vars
     std::vector<variable> _vars;             // ??
     std::vector<variable> _tmp_vars;         // LIA vars
     // literals
     std::vector<lit> _lits;
     std::vector<int> _bound_lits;   // record the index of bounded lits
-    Array* _lit_occur;              // the lit containing the lia var in one single clause
+    Array* _lit_occur = nullptr;    // the lit containing the lia var in one single clause
     std::vector<bool> _lit_appear;  // ??
     // clauses
     std::vector<clause> _clauses;
-    Array* _unsat_clauses;                  // the set of unsat clauses
-    Array* _sat_clause_with_false_literal;  // clauses with 0<sat_num<literal_num, from which swap operation are choosen
-    Array* _contain_bool_unsat_clauses;     // unsat clause with at least one boolean var
+    Array* _unsat_clauses = nullptr;                  // the set of unsat clauses
+    Array* _sat_clause_with_false_literal = nullptr;  // clauses with 0<sat_num<literal_num, from which swap operation are choosen
+    Array* _contain_bool_unsat_clauses = nullptr;     // unsat clause with at least one boolean var
     // diff logic
-    Array* pair_x;  // x-y-->z
-    Array* pair_y;
+    Array* pair_x = nullptr;  // x-y-->z
+    Array* pair_y = nullptr;
     std::vector<__int128_t> pair_x_value;  // x - y
     std::vector<__int128_t> pair_y_value;
-    std::vector<std::pair<int, int>> equal_table;
 
     /* auxiliary variables */
     const uint64_t _additional_len;
-
-    /* clause weighting */
-    uint64_t _total_clause_weight;  // total weight of all clauses
 
     /* control */
     // for overflow
     bool is_overflow = false;
     bool update_sampling_interval = false;
-    int _last_flip_lia_lit = -1;  // 记录上一步操作是反转的哪个文字
     // for random
 
     std::mt19937 mt;  // random number generator
@@ -210,9 +153,6 @@ class ls_sampler {
     const uint64_t _max_step;    // the maximum allowed number of steps
     // data structure for clause weighting
     const uint64_t smooth_probability;  // the smoothing probability used in the clause weighting algorithm
-    uint64_t _swt_threshold;            // the threshold for switching or modifying the clause weight
-    float _swt_p;                       // w=w*p+ave_w*(1-p)
-    uint64_t total_clause_weight;       // total weight of all clauses
     int _lit_in_unsat_clause_num;       // the number of literals in unsatisfied clauses
     int _bool_lit_in_unsat_clause_num;  // the number of Boolean literals in unsatisfied clauses
     // boolean variable
@@ -224,36 +164,28 @@ class ls_sampler {
     std::map<std::string, uint64_t> _name2resolution_var;  // map the name of a resolution variable to its index
     std::map<std::string, uint64_t> _name2var;             // map the name of a variable to its index
     std::map<std::string, uint64_t> _name2tmp_var;         // map from temporary variable names to their indices
-    // cc and tabu
-    int CC_mode;                      // controlling the variable selection mode (integer mode or boolean mode)
-    std::vector<int> _CClist;         // CClist[2*var]==1 and [2*var+1]==1 means that var is allowed to move forward or backward
+    // tabu
     std::vector<uint64_t> _tabulist;  // tabulist[2*var] and [2*var+1] means that var are forbidden to move forward or backward until then
                                       // Move forward: flips the variable from false (0) to true (1)
                                       // Move backward: flips the variable from true (1) to false (0)
     // vector
     std::vector<int> _operation_var_idx_vec;              // indices of variables involved in operations
     std::vector<__int128_t> _operation_change_value_vec;  // the change values for the variables involved in operations
-    std::vector<int> _operation_lit_idx_vec;
     std::vector<int> _operation_var_idx_bool_vec;  // the indices of Boolean variables involved in operations
-    std::vector<uint64_t> _last_move;              // the last move step for each variable. (上次移动是在第几步)
+    std::vector<uint64_t> _last_move;  // the last move step for each variable.
                                                    // for lia operations, _last_move[2*var+1] means change_value > 0; _last_move[2*var+0] means change_value <= 0;
     std::vector<bool> _is_chosen_bool_var;         // indicating which Boolean variables are chosen for operations
     std::vector<int> _pre_value_1;                 // the 1st pre-set value of a var, if the var is in the form of (a==0 OR a==1)
     std::vector<int> _pre_value_2;                 // the 2nd pre-set value of a var
     // time
-    // size_t _timeout;
-    // double _total_time;
-    double _best_cost_time;  // the time when the best solution was found
     std::chrono::steady_clock::time_point _total_start;
     double _cutoff;  // the cutoff time ??
 
     /* solution */
     // solution
-    // int _solution_size;
     std::vector<__int128_t> _solution;      // current solution
-    std::vector<__int128_t> _best_solutin;  // optimal solution
-    std::vector<__int128_t> _final_solution;
-    std::stack<clause> _reconstruct_stack;  // 被归结的子句
+    std::vector<unsigned char> _updated_literals;
+    std::stack<clause> _reconstruct_stack;
     bool is_in_bool_search = false;         // ??
 
     // cost
@@ -276,28 +208,30 @@ class ls_sampler {
 
     /* initialize */
     ls_sampler(unsigned seed, unsigned timeout)
-        : _random_seed(seed),
-          _cutoff(timeout),
-          _additional_len(10),
-          CC_mode(-1),
+        : _additional_len(10),
           _max_step(UINT64_MAX),
           smooth_probability(3),
-          _swt_p(0.3),
-          _swt_threshold(50) {
-        // std::random_device rd;
+          _cutoff(timeout) {
         mt.seed(seed);
     }
+    ls_sampler(const ls_sampler&) = delete;
+    ls_sampler& operator=(const ls_sampler&) = delete;
+    ~ls_sampler() {
+        delete _lit_occur;
+        delete _unsat_clauses;
+        delete _sat_clause_with_false_literal;
+        delete _contain_bool_unsat_clauses;
+        delete pair_x;
+        delete pair_y;
+    }
     void make_space();
-    void free_space();
     void make_lits_space(uint64_t num_lits) {
         _num_lits = num_lits;
         _lits.resize(num_lits + _additional_len);
     };
     void initialize();
-    void initialize_variable_datas();
     void initialize_lit_datas();
     void initialize_clause_datas();
-    void build_neighbor();
     void unit_prop();
     void resolution();
     void reduce_clause();
@@ -314,15 +248,11 @@ class ls_sampler {
     // literals
     void invert_lit(lit& l);
     __int128_t delta_lit(lit& l);
-    __int128_t delta_lit_by_cdcl_model(lit& l, const std::vector<__int128_t>& cdcl_model);
-    void update_literals_sat_steps_count();
     // move
-    void modify_CC(uint64_t var_idx, int direction);
     int pick_critical_move(__int128_t& best_value);
     int pick_critical_move_bool();
     void critical_move(uint64_t var_idx, __int128_t change_value);
     void insert_operation(int var_idx, __int128_t change_value, int& operation_idx);
-    void insert_operation(int var_idx, __int128_t change_value, int& operation_idx, int const& flip_lit);
     __int128_t devide(__int128_t a, __int128_t b);
     void add_swap_operation(int& operation_idx);
     void interval_move(uint64_t var_idx, __int128_t& change_value);
@@ -352,7 +282,7 @@ class ls_sampler {
     double TimeElapsed_total();
 
     /* ls_sampling */
-    void ls_sampling();
+    bool ls_sampling();
     void shrinkSampleInterval(lit* l);
 
     /* search */
@@ -367,8 +297,6 @@ class ls_sampler {
     void build_equal_table();
     void build_occs_closures();
     /* random */
-    __int128_t random_int128_in_range(__int128_t low, __int128_t up);
-
     int64_t random_int64_in_range(int64_t left, int64_t right);
 
     // check
@@ -377,12 +305,8 @@ class ls_sampler {
     /* prety print*/
     void print_var_solution(std::string& var_name, std::string& var_value);
     std::string print_128(__int128 n);
-    void print_vars(std::ostream& out);
     inline __int128_t abs_128(__int128_t n) { return n >= 0 ? n : -n; }
     void print_literal(std::ostream& out, lit& l);
-    void print_formula(std::ostream& out);
     void print_interal_data_strcture(std::ostream& out);
-    void print_move_status(std::ostream& out, int v_idx, __int128_t change_val);
-    void print_result();
 };
 }  // namespace sampler

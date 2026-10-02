@@ -574,7 +574,7 @@ namespace smt {
                     std::cout << "large num is: " << num << "\n";
                     throw default_exception("large num");
                 }
-                val = a_fac.mk_num_value(num, true);  // 只要在此处将val赋值便可以了
+                val = a_fac.mk_num_value(num, true);
                 register_value(val);
                 m_asts.push_back(val);
                 m_root2value.insert(n, val);
@@ -595,9 +595,9 @@ namespace smt {
 
     proto_model* model_generator::mk_model_sampling(sampler::ls_sampler* sampler) {
         init_model();
-        register_existing_model_values();  // 注册已经存在的model 值，此处不会调用register_value 函数
+        register_existing_model_values();
         mk_bool_model(sampler);
-        mk_values_ls(sampler);  // 此处会调用register_value函数 (first register)
+        mk_values_ls(sampler);
         mk_func_interps(); // (second register)
         finalize_theory_models();
         register_macros();

@@ -1,63 +1,33 @@
-# 当前文件夹路径
-SRC_DIR := $(CURDIR)/src
-# 编译文件夹
-BUILD_DIR := $(CURDIR)/build
-# 包含头文件的文件夹
-INCLUDE_DIR := ../venv/include/
-# 库文件目录
-LIB_DIR := ../venv/lib/
+# Use the modified Z3 built by ../scripts/build.sh.
+.DEFAULT_GOAL := all
 
-# 编译器和链接器
-CXX := g++
-LD := g++
+CXX ?= g++
+Z3_PREFIX ?= $(abspath ../venv)
+CPPFLAGS += -I$(Z3_PREFIX)/include
+# Preserve the original artifact's HighDiv optimization level.
+CXXFLAGS ?= -g -O0 -Wall -std=c++20
+LDFLAGS += -L$(Z3_PREFIX)/lib -Wl,-rpath,$(Z3_PREFIX)/lib
+LDLIBS += -lz3
 
-# 编译器标志
-CXXFLAGS := -g -O0 -Wall -static -std=c++20 -I$(INCLUDE_DIR)
-
-# 链接器标志，包括库的搜索路径和链接的库，加上 rpath
-LDFLAGS := -L$(LIB_DIR) -Wl,-rpath,$(LIB_DIR) -lz3
-
-# 自动获取源文件列表和目标文件列表
-SOURCES := $(wildcard $(SRC_DIR)/main/*.cpp) $(wildcard $(SRC_DIR)/sampler/*.cpp)
-OBJECTS := $(SOURCES:$(SRC_DIR)/%.cpp=$(BUILD_DIR)/%.o)
+SOURCES := $(wildcard src/main/*.cpp src/sampler/*.cpp)
+OBJECTS := $(patsubst src/%.cpp,build/%.o,$(SOURCES))
 TARGET := highdiv
 
-# 默认目标
+.PHONY: all clean
 all: $(TARGET)
 
-# 如何生成最终的可执行文件
-$(TARGET): $(OBJECTS)
-	@echo "Linking $(TARGET)..."
-	$(LD) $(OBJECTS) $(LDFLAGS) -o $@
-	@echo "Linking complete."
+$(TARGET): $(OBJECTS) $(Z3_PREFIX)/lib/libz3.so
+	$(CXX) $(OBJECTS) $(LDFLAGS) $(LDLIBS) -o $@
 
-# 如何从.cpp文件生成.o文件，确保目标文件路径正确
-$(BUILD_DIR)/main/%.o: $(SRC_DIR)/main/%.cpp | $(BUILD_DIR)/main
-	@echo "Compiling $<..."
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-	@echo "Compilation of $< complete."
+build/%.o: src/%.cpp $(Z3_PREFIX)/include/z3++.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/sampler/%.o: $(SRC_DIR)/sampler/%.cpp | $(BUILD_DIR)/sampler
-	@echo "Compiling $<..."
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-	@echo "Compilation of $< complete."
+$(Z3_PREFIX)/include/z3++.h $(Z3_PREFIX)/lib/libz3.so:
+	@echo "Build the bundled Z3 first: bash ../scripts/build.sh" >&2
+	@exit 1
 
-# 创建 build/main 和 build/sampler 目录
-$(BUILD_DIR)/main:
-	@echo "Creating build/main directory..."
-	mkdir -p $(BUILD_DIR)/main
-
-$(BUILD_DIR)/sampler:
-	@echo "Creating build/sampler directory..."
-	mkdir -p $(BUILD_DIR)/sampler
-
-# 创建 build 目录
-$(BUILD_DIR):
-	@echo "Creating build directory..."
-	mkdir -p $(BUILD_DIR)
-
-# 清除生成的文件
 clean:
-	@echo "Cleaning up..."
-	rm -rf $(BUILD_DIR)
-	@echo "Clean complete."
+	rm -rf build $(TARGET)
+
+-include $(OBJECTS:.o=.d)

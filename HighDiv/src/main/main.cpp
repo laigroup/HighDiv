@@ -5,10 +5,7 @@ struct my_args {
     std::string outputDir{getcwd(NULL, 0)};
     size_t maxNumSamples = 1000;
     double maxTimeLimit = 3600.0;
-    sampler::SamplingMode mode = sampler::HYBRID;
     int randomSeed = 0;
-    size_t cdclEpoch = 1;
-    double fixedVarsPct = 0.5;
 };
 
 void printHelp(const char* programName) {
@@ -19,9 +16,6 @@ void printHelp(const char* programName) {
     std::cout << "  -n <num samples>            Specify the number of samples\n";
     std::cout << "  -t <time limit>             Set the time limit (in seconds)\n";
     std::cout << "  -s <seed>                   Set the random seed\n";
-    std::cout << "  -m <sampling mode>          Set the sampling mode <ls, cdcl, hybrid>\n";
-    std::cout << "  -e <cdcl epoch>             Set CDCL epochs for sampling (Only effective in hybrid mode)\n";
-    std::cout << "  -p <fixed var percentage>   Set the percentage of fixed variables (Only effective in hybrid mode)\n";
     std::cout << "  -h                          Display this help message\n";
 }
 
@@ -66,41 +60,6 @@ bool parseOpt(my_args* argp, int argc, char* argv[]) {
                 std::cerr << "Please enter a seed value." << std::endl;
                 return false;
             }
-        } else if (arg == "-m") {
-            if (i + 1 < argc) {
-                ++i;
-                std::string m = argv[i];
-                if (m == "ls" || m == "LS") {
-                    argp->mode = sampler::LS;
-                } else if (m == "cdcl" || m == "CDCL") {
-                    argp->mode = sampler::CDCL;
-                } else if (m == "hybrid" || m == "HYBRID") {
-                    argp->mode = sampler::HYBRID;
-                } else if (m == "2ls" || m == "2LS"){
-                    argp->mode = sampler::LS_ITER;
-                } else{
-                    std::cerr << "Unknown sampling mode " << m << std::endl;
-                    return false;
-                }
-            } else {
-                std::cerr << "Please select sampling mode." << std::endl;
-                return false;
-            }
-
-        } else if (arg == "-e") {
-            if (i + 1 < argc)
-                argp->randomSeed = atoll(argv[++i]);
-            else {
-                std::cerr << "Please enter CDCL epochs." << std::endl;
-                return false;
-            }
-        } else if (arg == "-p") {
-            if (i + 1 < argc)
-                argp->randomSeed = atof(argv[++i]);
-            else {
-                std::cerr << "Please enter fixed vars percentage." << std::endl;
-                return false;
-            }
         } else {
             std::cerr << "Unknown argument: " << arg << std::endl;
             return false;
@@ -128,9 +87,14 @@ int main(int argc, char* argv[]) {
     }
 
     z3::context ctx;
-    sampler::LiaSampler mySampler(&ctx , arg.smtFilePath, arg.outputDir, arg.maxNumSamples, arg.maxTimeLimit, arg.mode, arg.randomSeed, arg.cdclEpoch, arg.fixedVarsPct);
+    sampler::LiaSampler mySampler(&ctx , arg.smtFilePath, arg.outputDir, arg.maxNumSamples, arg.maxTimeLimit, arg.randomSeed);
 
-    mySampler.sampling();
+    try {
+        mySampler.sampling();
+    } catch (const std::exception& error) {
+        std::cerr << "Sampling failed: " << error.what() << '\n';
+        return 1;
+    }
 
     return 0;
 }

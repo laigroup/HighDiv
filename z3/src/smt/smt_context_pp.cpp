@@ -457,7 +457,7 @@ void context::expr_bool_var_map(sampler::ls_sampler* sampler) {
                 ss << "if if_var" << if_var_num++;
             } else {
                 smt::display(ss, l_curr, m, m_bool_var2expr.data());
-            }  // 将布尔变量对应的表达式存放在string中
+            }
             myString = ss.str();
             sampler->build_lits(myString);
         }

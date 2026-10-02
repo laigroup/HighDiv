@@ -3513,7 +3513,7 @@ class MakeRuleCmd(object):
         assert cls._is_str(link_name)
         assert not os.path.isabs(target)
 
-        cls.write_cmd(out, 'ln -s {target} {install_root}{link_name}'.format(
+        cls.write_cmd(out, 'ln -sfn {target} {install_root}{link_name}'.format(
             target=target,
             install_root=cls.install_root(),
             link_name=link_name))

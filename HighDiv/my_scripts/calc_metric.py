@@ -1,4 +1,4 @@
-#!/home/mok/work_space/MeGASampler_Z3/venv/bin python3
+#!/usr/bin/env python3
 from __future__ import annotations
 import abc
 import argparse
@@ -450,10 +450,8 @@ class WireCoverageStatistics(NodeStatistics):
             total += self.node_total(key, sort)
             count += self.node_count(true_count, false_count, sort)
 
-        # 计算百分比
         percentage = float(Fraction(count, total) * 100)
         
-        # 四舍五入并格式化为百分数，保留两位小数
         return f"{round(percentage, 2)}%"
 
     @classmethod

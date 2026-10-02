@@ -33,30 +33,24 @@ bool startsWith(const std::string& str, const std::string& prefix) {
     return str.compare(0, prefix.size(), prefix) == 0;
 }
 
-void removePrefix(std::string& str, const std::string& prefix) {
-    if (startsWith(str, prefix)) {
-        str.erase(0, prefix.size());
-    }
-}
-
 __int128_t string_to_int128(const std::string& str) {
     __int128_t result = 0;
-    bool negative = false;
-
-    size_t start = 0;
-    if (str[0] == '-') {
-        negative = true;
-        start = 1;
-    }
+    if (str.empty()) throw std::invalid_argument("Empty integer model value");
+    const bool negative = str[0] == '-';
+    const size_t start = negative ? 1 : 0;
+    if (start == str.size()) throw std::invalid_argument("Missing integer digits");
     for (size_t i = start; i < str.length(); ++i) {
         char c = str[i];
         if (c < '0' || c > '9') {
             throw std::invalid_argument("Input string is not a valid number");
         }
 
-        result = result * 10 + (c - '0');
+        const __int128_t digit = negative ? -(c - '0') : c - '0';
+        if (__builtin_mul_overflow(result, static_cast<__int128_t>(10), &result) ||
+            __builtin_add_overflow(result, digit, &result))
+            throw std::out_of_range("Integer model value exceeds 128 bits");
     }
-    return negative ? -result : result;
+    return result;
 }
 
 __int128_t ceil_div(__int128_t numerator, __int128_t denominator, bool is_neg_lit) {
@@ -83,14 +77,6 @@ __int128_t floor_div(__int128_t numerator, __int128_t denominator, bool is_neg_l
     return quotient;
 }
 
-std::string extract_filename(const std::string& path) {
-    size_t pos = path.find_last_of('/');
-    if (pos != std::string::npos) {
-        return path.substr(pos + 1);
-    }
-    return path;
-}
-
 void ls_sampler::split_string(std::string& in_string, std::vector<std::string>& str_vec, std::string pattern = " ") {
     std::string::size_type pos;
     in_string += pattern;
@@ -108,8 +94,7 @@ void ls_sampler::split_string(std::string& in_string, std::vector<std::string>& 
 /*
     \brief Construct the corresponding internal variable from the variable name (x --> variable(x))
         and insert variable(x) in _resolution_vars
-    Store boolean variables in '_bool_var_vec' and integer variables in '_lia_var_vec',
-    so the same index value may be returned for boolean and integer variables
+    Record Boolean-variable indices in '_bool_var_vec' for preprocessing.
     \reutrn the index of variable(x)
 */
 
@@ -128,9 +113,7 @@ uint64_t ls_sampler::transfer_name_to_resolution_var(std::string& name, bool is_
         var.is_lia = is_lia;
         var.is_in_equal = in_equal;
         _resolution_vars.push_back(var);
-        if (is_lia) {
-            _lia_var_vec.push_back((int)_resolution_vars.size() - 1);
-        } else {
+        if (!is_lia) {
             _bool_var_vec.push_back((int)_resolution_vars.size() - 1);
         }
         return _resolution_vars.size() - 1;
@@ -173,6 +156,14 @@ void ls_sampler::invert_lit(lit& l) {
     \brief build lit to _lits[lit_index]; build var to _tmp_vars[]
 */
 void ls_sampler::build_lits(std::string& in_string) {
+    auto numeral = [](const std::string& text) {
+        const auto value = string_to_int128(text);
+        // max_int is also the sentinel used by bound preprocessing. Values
+        // outside this finite arithmetic domain must never silently wrap.
+        if (value <= -max_int || value >= max_int)
+            throw std::out_of_range("literal numeral exceeds the local-search arithmetic domain");
+        return value;
+    };
     std::vector<std::string> vec;
     split_string(in_string, vec);
     if (vec[0] == "0") {
@@ -196,7 +187,7 @@ void ls_sampler::build_lits(std::string& in_string) {
             int idx = 5;
             if (vec[2] == "=" && vec[3] != "(") {
                 idx++;
-                l->key = -std::atoll(vec[3].c_str());
+                l->key = -numeral(vec[3]);
             }
             l->is_equal = (vec[2] == "=");
             for (; idx < vec.size(); idx++) {
@@ -205,7 +196,7 @@ void ls_sampler::build_lits(std::string& in_string) {
                 }
                 if (vec[idx] == "(") {
                     idx += 2;
-                    __int128_t coff = std::atoll(vec[idx].c_str());
+                    __int128_t coff = numeral(vec[idx]);
                     if (coff > 0) {
                         l->pos_coff.push_back(coff);
                         l->pos_coff_var_idx.push_back((int)transfer_name_to_tmp_var(vec[++idx], false));
@@ -222,7 +213,7 @@ void ls_sampler::build_lits(std::string& in_string) {
                 _num_opt += l->neg_coff.size();
             }
             if (vec[2] != "=" || vec[3] == "(") {
-                l->key = -std::atoll(vec[++idx].c_str());
+                l->key = -numeral(vec[++idx]);
             }
             if (vec[2] == ">=") {
                 l->key++;
@@ -231,7 +222,7 @@ void ls_sampler::build_lits(std::string& in_string) {
         }  //( <= ( + x1 ( * -1 x2 ) x7 ( * -1 x8 ) ) 0 )
         else {
             l->lits_index = std::atoi(vec[0].c_str());
-            __int128_t bound = std::atoll(vec[4].c_str());
+            __int128_t bound = numeral(vec[4]);
             uint64_t var_idx = transfer_name_to_tmp_var(vec[3], false);
             if (vec[2] == ">=") {
                 l->key = bound;
@@ -256,24 +247,12 @@ void ls_sampler::build_lits(std::string& in_string) {
     }  // boolean lit
 }
 
-void ls_sampler::free_space() {
-    delete _unsat_clauses;
-    delete _lit_occur;
-    delete _sat_clause_with_false_literal;
-    delete _contain_bool_unsat_clauses;
-    delete pair_x;
-    delete pair_y;
-}
-
 void ls_sampler::make_space() {
+    _updated_literals.assign(_lits.size(), 0);
     _solution.resize(_num_vars + _additional_len);
-    _best_solutin.resize(_num_vars + _additional_len);
-    // _final_solution.resize(_num_vars + _additional_len);
     _tabulist.resize(2 * _num_vars + _additional_len, 0);
-    _CClist.resize(2 * _num_vars + _additional_len, 1);
     _operation_var_idx_vec.resize(_num_opt + _additional_len);
     _operation_var_idx_bool_vec.resize(_num_opt + _additional_len);
-    _operation_lit_idx_vec.resize(_num_opt + _additional_len);
     _operation_change_value_vec.resize(_num_opt + _additional_len);
     _last_move.resize(2 * _num_vars + _additional_len, 0);
     _unsat_clauses = new Array((int)_num_clauses + (int)_additional_len);
@@ -283,99 +262,120 @@ void ls_sampler::make_space() {
     _is_chosen_bool_var.resize(_num_vars + _additional_len, false);
 }
 
+namespace {
+Interval initialization_domain(const variable& var) {
+    const __int128_t lower = std::max<__int128_t>(var.low_bound, var.s_lower_bound);
+    const __int128_t upper = std::min<__int128_t>(var.upper_bound, var.s_upper_bound);
+    if (lower > upper) return Interval(1, 0);
+    return Interval(static_cast<int64_t>(lower), static_cast<int64_t>(upper));
+}
+}
+
 void ls_sampler::calc_var_intervals() {
-    _vars_initialization_intervals.resize(_vars.size());
+    // Section 5.1: model-feasible intervals for high-frequency variables,
+    // their complements for general variables. Equality variables start at zero.
+    _vars_initialization_intervals.assign(_vars.size(), Interval(1, 0));
     std::vector<__int128_t> cdcl_solution(_vars.size(), 0);
-    __int128_t delta;
-    __int128_t coff_val, term_val;
-    std::string pair_x_name;
-    std::string pair_y_name;
-    variable* var_x;
-    variable* var_y;
-    int l_sign_idx, l_idx, c_idx;
-    std::unordered_map<int, int> pair_x_to_y;
-
+    std::vector<bool> has_model_value(_vars.size(), false);
+    auto model_value = [&](const std::string& name, __int128_t& value) {
+        auto found = last_cdcl_model.find(name);
+        if (found == last_cdcl_model.end()) return false;
+        try {
+            value = string_to_int128(processNegNumber(found->second));
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
     for (size_t v_idx = 0; v_idx < _vars.size(); ++v_idx) {
-        if (startsWith(_vars[v_idx].var_name, "_new_var_")) {
-            pair_x_name = _vars[v_idx].var_name;
-            removePrefix(pair_x_name, "_new_var_");
-
-            pair_y_name = _tmp_vars[pair_y->element_at(pair_x->index_of(_name2tmp_var[pair_x_name]))].var_name;
-
-            if (last_cdcl_model.find(pair_x_name) != last_cdcl_model.end() && last_cdcl_model.find(pair_y_name) != last_cdcl_model.end()) {
-                cdcl_solution[v_idx] = string_to_int128(processNegNumber(last_cdcl_model[pair_x_name])) - string_to_int128(processNegNumber(last_cdcl_model[pair_y_name]));
-            }
-        } else if (last_cdcl_model.find(_vars[v_idx].var_name) != last_cdcl_model.end()) {
-            cdcl_solution[v_idx] = string_to_int128(processNegNumber(last_cdcl_model[_vars[v_idx].var_name]));
+        const auto& var = _vars[v_idx];
+        if (!var.is_lia) continue;
+        if (startsWith(var.var_name, "_new_var_")) {
+            std::string x_name = var.var_name.substr(std::string("_new_var_").size());
+            auto x = _name2tmp_var.find(x_name);
+            if (x == _name2tmp_var.end()) continue;
+            int pair_idx = pair_x->index_of(x->second);
+            if (pair_idx < 0 || pair_idx >= pair_y->size()) continue;
+            const auto& y_name = _tmp_vars[pair_y->element_at(pair_idx)].var_name;
+            __int128_t x_value, y_value;
+            has_model_value[v_idx] = model_value(x_name, x_value) && model_value(y_name, y_value) &&
+                !__builtin_sub_overflow(x_value, y_value, &cdcl_solution[v_idx]);
+        } else {
+            has_model_value[v_idx] = model_value(var.var_name, cdcl_solution[v_idx]);
         }
     }
 
+    // Evaluate each inequality once. Missing or overflowing models cannot guide
+    // initialization; in particular, missing integers are not invented as zeros.
+    std::vector<__int128_t> deltas(_lits.size());
+    std::vector<bool> valid(_lits.size(), false);
+    for (size_t l_idx = 1; l_idx < _lits.size(); ++l_idx) {
+        const auto& l = _lits[l_idx];
+        if (l.lits_index == 0 || !l.is_lia_lit || l.is_equal || !_lit_appear[l_idx]) continue;
+        __int128_t delta = l.key;
+        bool known = true;
+        auto add_term = [&](int v_idx, __int128_t coefficient) {
+            __int128_t term;
+            if (!has_model_value[v_idx] ||
+                __builtin_mul_overflow(coefficient, cdcl_solution[v_idx], &term) ||
+                __builtin_add_overflow(delta, term, &delta)) known = false;
+        };
+        for (size_t j = 0; j < l.pos_coff.size(); ++j) add_term(l.pos_coff_var_idx[j], l.pos_coff[j]);
+        for (size_t j = 0; j < l.neg_coff.size(); ++j) add_term(l.neg_coff_var_idx[j], -l.neg_coff[j]);
+        deltas[l_idx] = delta;
+        valid[l_idx] = known;
+    }
+
     for (size_t v_idx = 0; v_idx < _vars.size(); ++v_idx) {
-        std::vector<Interval> var_intervals;
-        Interval interval;
-        variable* var = &(_vars[v_idx]);
-        if (!var->is_lia) {
-            continue;
-        }
-        for (size_t i = 0; i < var->clause_idxs.size(); ++i) {
-            c_idx = var->clause_idxs[i];  // maybe negative
-            clause* cl = &_clauses[c_idx];
-            Interval interval_cl(1, 0);
-            SASSERT(cl->literals.size() > 0);
-            for (size_t j = 0; j < cl->literals.size(); ++j) {
-                l_sign_idx = cl->literals[j];
-                l_idx = std::abs(l_sign_idx);
-                lit* l = &(_lits[l_idx]);
-                if (l->lits_index == 0 || !l->is_lia_lit || l->is_equal || !_lit_appear[l_idx])
-                    continue;
-                SASSERT(l_sign_idx > 0);
-                delta = delta_lit_by_cdcl_model(*l, cdcl_solution);
-                if ((delta <= 0 && l_sign_idx > 0) || (delta > 0 && l_sign_idx < 0)) {
-                    coff_val = var->literal_coff[i];
-                    term_val = coff_val * cdcl_solution[v_idx];
-                    if ((l_sign_idx > 0 && coff_val > 0) || (l_sign_idx < 0 && coff_val < 0)) {  // coff * x + delta' <= 0 --> x <= (val(x) - delta) / coff
-                        __int128_t tmp_upper_bound = floor_div((term_val - delta), coff_val, (l_sign_idx < 0));
-                        interval = Interval(neg_inf_64, tmp_upper_bound);
-                    }
-                    if ((l_sign_idx > 0 && coff_val < 0) || (l_sign_idx < 0 && coff_val > 0)) {  // coff * x + delta' <= 0 --> x >= (val(x) - delta) / coff
-                        __int128_t tmp_lower_bound = ceil_div((term_val - delta), coff_val, (l_sign_idx < 0));
-                        interval = Interval(tmp_lower_bound, pos_inf_64);
-                    }
+        const auto& var = _vars[v_idx];
+        if (!var.is_lia || var.in_equal_closure || !has_model_value[v_idx]) continue;
+        const Interval domain = initialization_domain(var);
+        if (domain.start > domain.end) continue;
+        std::map<int, Interval> clause_intervals;
+        for (size_t i = 0; i < var.literals.size(); ++i) {
+            const int signed_idx = var.literals[i], l_idx = std::abs(signed_idx);
+            if (!valid[l_idx] || (signed_idx > 0 ? deltas[l_idx] > 0 : deltas[l_idx] <= 0)) continue;
+            const __int128_t coefficient = var.literal_coff[i];
+            __int128_t term, numerator;
+            if (coefficient == 0 ||
+                __builtin_mul_overflow(coefficient, cdcl_solution[v_idx], &term) ||
+                __builtin_sub_overflow(term, deltas[l_idx], &numerator)) continue;
+            // This division is the only signed 128-bit division that can overflow.
+            if (numerator == std::numeric_limits<__int128_t>::min() && coefficient == -1) continue;
+            Interval interval;
+            if ((signed_idx > 0) == (coefficient > 0)) {
+                const auto bound = floor_div(numerator, coefficient, signed_idx < 0);
+                interval = bound < INT64_MIN ? Interval(1, 0) :
+                    Interval(INT64_MIN, static_cast<int64_t>(std::min<__int128_t>(bound, INT64_MAX)));
+            } else {
+                const auto bound = ceil_div(numerator, coefficient, signed_idx < 0);
+                interval = bound > INT64_MAX ? Interval(1, 0) :
+                    Interval(static_cast<int64_t>(std::max<__int128_t>(bound, INT64_MIN)), INT64_MAX);
+            }
+            auto inserted = clause_intervals.emplace(var.literal_clause[i], interval);
+            if (!inserted.second) {
+                // All retained literals are true at the same model value, so
+                // their intervals overlap and the disjunction is one interval.
+                auto& joined = inserted.first->second;
+                if (joined.start > joined.end) joined = interval;
+                else if (interval.start <= interval.end) {
+                    joined.start = std::min(joined.start, interval.start);
+                    joined.end = std::max(joined.end, interval.end);
                 }
-                interval_cl = random_unionInterval(interval, interval_cl, mt);
-            }
-            // SASSERT(interval_cl.start <= interval_cl.end);
-            if (interval_cl.start <= interval_cl.end) {
-                var_intervals.push_back(interval_cl);
             }
         }
-
-        Interval res_interval(neg_inf_64, pos_inf_64);
-
-#if !defined(INIT_VAR_V2) && !defined(INIT_VAR_V3)
-        for (auto interval : var_intervals) {
-            if (var->in_occs_closure) {
-                res_interval = random_intersect(res_interval, interval, mt);
-            }
+        if (clause_intervals.empty()) continue;
+        Interval feasible;
+        for (const auto& entry : clause_intervals) {
+            feasible.start = std::max(feasible.start, entry.second.start);
+            feasible.end = std::min(feasible.end, entry.second.end);
         }
-        if (!var->in_occs_closure) {
-            res_interval = random_complement(res_interval, mt);
+        if (var.in_occs_closure) {
+            _vars_initialization_intervals[v_idx] = Interval(
+                std::max(domain.start, feasible.start), std::min(domain.end, feasible.end));
+        } else {
+            _vars_initialization_intervals[v_idx] = random_complement(feasible, mt, domain);
         }
-#endif
-
-#ifdef INIT_VAR_V2
-        for (auto interval : var_intervals) {
-            res_interval = random_intersect(res_interval, interval, mt);
-        }
-#endif
-
-#ifdef INIT_VAR_V3
-        for (auto interval : var_intervals) {
-            res_interval = random_intersect(res_interval, interval, mt);
-        }
-        res_interval = random_complement(res_interval, mt);
-#endif
-        _vars_initialization_intervals[v_idx] = res_interval;
     }
 }
 
@@ -384,18 +384,11 @@ void ls_sampler::initialize() {
     construct_solution_score();  // Initializing a variable to take a value
     initialize_lit_datas();
     initialize_clause_datas();
-    initialize_variable_datas();
     best_found_this_restart = _unsat_clauses->size();
     update_best_solution();
-#if !defined(BAM_V2) && !defined(BAM_V1) 
-    if (_use_interval_move) {
-        update_literals_sat_steps_count();
-    }
-#endif
 }
 
 void ls_sampler::clear_prev_data() {
-    // equal_move_cnt = 0;
     for (int v : _bool_var_vec) {
         _vars[v].score = 0;
     }
@@ -405,35 +398,6 @@ void ls_sampler::clear_prev_data() {
     _no_improve_cnt_lia = 0;
     pair_x_value.clear();
     pair_y_value.clear();
-
-    for (auto l : _lits) {
-        l.sat_steps_count = 0;
-    }
-
-    // _unsat_clauses->clear();
-    // _contain_bool_unsat_clauses->clear();
-    // _sat_clause_with_false_literal->clear();
-    // SASSERT(_vars.size() == _bak_vars.size());
-
-    // _num_vars = _vars.size();
-}
-
-__int128_t ls_sampler::random_int128_in_range(__int128_t left, __int128_t right) {
-    std::uniform_int_distribution<uint64_t> distr;
-    uint64_t high = mt();
-    uint64_t low = mt();
-    __int128_t random_number = (static_cast<__int128_t>(high) << 64) | low;
-
-    __int128_t offset = static_cast<__int128_t>(1) << 127;
-    __int128_t signed_random_number;
-    is_overflow = __builtin_sub_overflow(random_number, offset, &signed_random_number);
-
-    __int128_t range = right - left + 1;
-
-    __int128_t scaled_random = left + ((signed_random_number % range + range) % range);
-
-    SASSERT(scaled_random >= left && scaled_random <= right);
-    return scaled_random;
 }
 
 int64_t ls_sampler::random_int64_in_range(int64_t left, int64_t right) {
@@ -453,73 +417,33 @@ int64_t ls_sampler::random_int64_in_range(int64_t left, int64_t right) {
 
 // construction
 void ls_sampler::construct_solution_score() {
-    for (int i = 0; i < _num_vars; i++) {
-        if (!_vars[i].is_lia) {
-            if (mt() % 2 == 1) {
-                _solution[i] = 1;
-            } else {
-                _solution[i] = -1;
-            }
+    for (size_t i = 0; i < _num_vars; ++i) {
+        auto& var = _vars[i];
+        if (!var.is_lia) {
+            _solution[i] = (mt() % 2 == 1) ? 1 : -1;
             continue;
         }
-        if (_vars[i].low_bound != -max_int) {
-            _vars[i].s_lower_bound = _vars[i].low_bound;
+        const Interval domain = initialization_domain(var);
+        if (domain.start <= domain.end) {
+            var.s_lower_bound = domain.start;
+            var.s_upper_bound = domain.end;
         }
-        if (_vars[i].upper_bound != max_int) {
-            _vars[i].s_upper_bound = _vars[i].upper_bound;
+        if (var.in_equal_closure) {
+            // Project zero onto hard bounds when preprocessing has excluded it.
+            _solution[i] = std::max(var.low_bound, std::min<__int128_t>(0, var.upper_bound));
+            continue;
         }
-
-        __int64_t s_lower_bound = _vars[i].s_lower_bound;
-        __int64_t s_upper_bound = _vars[i].s_upper_bound;
-
-#if defined(INIT_VAR_V1) || defined(BAM_V2) || defined(BAM_V1)
-        if (_vars[i].low_bound > 0)
-            _solution[i] = _vars[i].low_bound;
-        else if (_vars[i].upper_bound < 0)
-            _solution[i] = _vars[i].upper_bound;
-        else
-            _solution[i] = 0;
-        continue;
-#endif
-
-#if defined(INIT_VAR_V2) || defined(INIT_VAR_V3)
-        if (_vars_initialization_intervals[i].start > _vars_initialization_intervals[i].end) {
-            if (_vars[i].low_bound > 0)
-                _solution[i] = _vars[i].low_bound;
-            else if (_vars[i].upper_bound < 0)
-                _solution[i] = _vars[i].upper_bound;
-            else
-                _solution[i] = 0;
-        } else {
-            _solution[i] = random_int64_in_range(std::max(s_lower_bound, _vars_initialization_intervals[i].start), std::min(s_upper_bound, _vars_initialization_intervals[i].end));
-        }
-#endif
-
-#ifdef INIT_VAR_V4
-        _solution[i] = random_int64_in_range(s_lower_bound, s_upper_bound);
-#endif
-
-#if !defined(INIT_VAR_V1) && !defined(INIT_VAR_V2) && !defined(INIT_VAR_V3) && !defined(INIT_VAR_V4)
-        if (_vars[i].in_equal_closure) {  //  || _vars[i].in_occs_closure
-            if (_vars[i].low_bound > 0)
-                _solution[i] = _vars[i].low_bound;
-            else if (_vars[i].upper_bound < 0)
-                _solution[i] = _vars[i].upper_bound;
-            else
-                _solution[i] = 0;
-        } else if (is_pb){
-            std::uniform_int_distribution<int> d(0, 1);
-            _solution[i] = d(mt);
-        }else {
-            _solution[i] = random_int64_in_range(std::max(s_lower_bound, _vars_initialization_intervals[i].start), std::min(s_upper_bound, _vars_initialization_intervals[i].end));
-        }
+        if (domain.start > domain.end)
+            throw std::runtime_error("integer variable has no value in the 64-bit sampling domain");
+        const auto& guided = _vars_initialization_intervals[i];
+        Interval initial(std::max(domain.start, guided.start), std::min(domain.end, guided.end));
+        // No CDCL(T) model, no usable inequality, or no legal reverse region.
+        if (initial.start > initial.end) initial = domain;
+        _solution[i] = random_int64_in_range(initial.start, initial.end);
         TRACE("sampler",
-              tout << "is occs closure var: " << _vars[i].in_occs_closure << "\n";
-              tout << "is equal closure var: " << _vars[i].in_equal_closure << "\n";
-              tout << "initialization_intervals: [" << print_128(_vars_initialization_intervals[i].start) << ", " << print_128(_vars_initialization_intervals[i].end) << "]\n";
-              tout << "boundary intervals: [" << print_128(s_lower_bound) << ", " << print_128(s_upper_bound) << "]\n";
-              tout << _vars[i].var_name << " = " << print_128(_solution[i]) << "\n";);
-#endif
+              tout << "is occs closure var: " << var.in_occs_closure << "\n";
+              tout << "initialization interval: [" << initial.start << ", " << initial.end << "]\n";
+              tout << var.var_name << " = " << print_128(_solution[i]) << "\n";);
     }
 }
 
@@ -530,6 +454,7 @@ double ls_sampler::TimeElapsed_total() {
 }
 
 bool ls_sampler::update_best_solution() {
+    if (is_overflow) return false;
     bool improve = false;
     if (_unsat_clauses->size() < best_found_this_restart) {
         improve = true;
@@ -538,12 +463,8 @@ bool ls_sampler::update_best_solution() {
     if (_unsat_clauses->size() < _best_found_cost) {
         improve = true;
         _best_found_cost = _unsat_clauses->size();
-        _best_cost_time = TimeElapsed_total();
     }
     return improve;
-}
-
-void ls_sampler::initialize_variable_datas() {
 }
 
 // initialize the delta of each literal by delta_lit operation
@@ -596,7 +517,6 @@ void ls_sampler::initialize_clause_datas() {
         if (cl->sat_count > 0 && cl->sat_count < cl->literals.size()) {
             _sat_clause_with_false_literal->insert_element((int)c);
         }
-        // TODO::else{sat_clause_with_false_literal->delete_element((int)c);}
         if (cl->sat_count == 1) {
             lit* l = &(_lits[std::abs(cl->min_delta_lit_index)]);
             if (!l->is_lia_lit) {
@@ -604,7 +524,6 @@ void ls_sampler::initialize_clause_datas() {
             }
         }
     }
-    _total_clause_weight = _num_clauses;
 }
 
 // all coffs are positive, go through all terms of the literal
@@ -613,35 +532,10 @@ __int128_t ls_sampler::delta_lit(lit& l) {
     __int128_t tmp;
     for (int i = 0; i < l.pos_coff.size(); i++) {
         is_overflow = __builtin_mul_overflow(l.pos_coff[i], _solution[l.pos_coff_var_idx[i]], &tmp) || is_overflow;
-        // SASSERT(!is_overflow);
         is_overflow = __builtin_add_overflow(delta, tmp, &delta) || is_overflow;
-        // SASSERT(!is_overflow);
-        // delta += (l.pos_coff[i] * _solution[l.pos_coff_var_idx[i]]);
     }
     for (int i = 0; i < l.neg_coff.size(); i++) {
         is_overflow = __builtin_mul_overflow(l.neg_coff[i], _solution[l.neg_coff_var_idx[i]], &tmp) || is_overflow;
-        // SASSERT(!is_overflow);
-        is_overflow = __builtin_sub_overflow(delta, tmp, &delta) || is_overflow;
-        // SASSERT(!is_overflow);
-        // delta -= (l.neg_coff[i] * _solution[l.neg_coff_var_idx[i]]);
-    }
-
-    if (is_overflow && !update_sampling_interval) {
-        shrinkSampleInterval(&l);
-    }
-
-    return delta;
-}
-
-__int128_t ls_sampler::delta_lit_by_cdcl_model(lit& l, const std::vector<__int128_t>& cdcl_solution) {
-    __int128_t delta = l.key;
-    __int128_t tmp;
-    for (int i = 0; i < l.pos_coff.size(); i++) {
-        is_overflow = __builtin_mul_overflow(l.pos_coff[i], cdcl_solution[l.pos_coff_var_idx[i]], &tmp) || is_overflow;
-        is_overflow = __builtin_add_overflow(delta, tmp, &delta) || is_overflow;
-    }
-    for (int i = 0; i < l.neg_coff.size(); i++) {
-        is_overflow = __builtin_mul_overflow(l.neg_coff[i], cdcl_solution[l.neg_coff_var_idx[i]], &tmp) || is_overflow;
         is_overflow = __builtin_sub_overflow(delta, tmp, &delta) || is_overflow;
     }
 
@@ -720,9 +614,6 @@ void ls_sampler::convert_to_pos_delta(__int128_t& delta, int l_idx) {
         __int128_t var_idx = l->delta;
         delta = ((_solution[var_idx] > 0 && l_idx > 0) || (_solution[var_idx] < 0 && l_idx < 0)) ? 0 : 1;
     }
-}
-
-void ls_sampler::build_neighbor() {
 }
 
 /*
@@ -943,7 +834,6 @@ void ls_sampler::resolution() {
 
 void ls_sampler::reduce_clause() {
     _bool_var_vec.clear();
-    _lia_var_vec.clear();
     _vars.reserve(_resolution_vars.size());
     int i, reduced_clause_num;
     i = 0;
@@ -955,16 +845,13 @@ void ls_sampler::reduce_clause() {
     }
     _clauses.resize(reduced_clause_num);
 
-    _num_lia_lits = 0;
     _num_bool_lits = 0;
     for (int l_idx = 0; l_idx < _lits.size(); l_idx++) {
         lit* l = &(_lits[l_idx]);
         if (l->lits_index == 0) {
             continue;
         }  // true literal
-        if (l->is_lia_lit) {
-            _num_lia_lits++;
-        } else {  // Keep only the literals that have not been resoluted
+        if (!l->is_lia_lit) {  // Keep only the literals that have not been resolved
             if (!_resolution_vars[l->delta].is_delete) {
                 _num_bool_lits++;
             } else {
@@ -1017,7 +904,6 @@ void ls_sampler::reduce_clause() {
     }  // determine the literals of _vars
     _vars.resize(_vars.size());
     _num_vars = _vars.size();
-    _num_lia_vars = 0;
     for (variable& v : _vars) {
         int pre_clause_idx = INT32_MAX;
         for (int i = 0; i < v.literal_clause.size(); i++) {
@@ -1030,7 +916,6 @@ void ls_sampler::reduce_clause() {
         if (v.is_lia) {
             v.upper_bound = _resolution_vars[transfer_name_to_resolution_var(v.var_name, true, false)].upper_bound;
             v.low_bound = _resolution_vars[transfer_name_to_resolution_var(v.var_name, true, false)].low_bound;
-            _num_lia_vars++;
         }
     }  // determine the clause_idxs of var
     __int128_t max_lit_num = 0;
@@ -1066,9 +951,7 @@ uint64_t ls_sampler::transfer_name_to_reduced_var(std::string& name, bool is_lia
             var.is_in_equal = in_equal;
         }
         _vars.push_back(var);
-        if (is_lia) {
-            _lia_var_vec.push_back((int)_vars.size() - 1);
-        } else {
+        if (!is_lia) {
             _bool_var_vec.push_back((int)_vars.size() - 1);
         }
         return _vars.size() - 1;
@@ -1188,10 +1071,6 @@ void ls_sampler::build_instance(std::vector<std::vector<int>>& clause_vec, const
     unit_prop();
     reduce_clause();
 
-    // SAMPLER_TRACE(
-    //     tout << "print formula:\n";
-    //     print_formula(tout););
-
     SASSERT(_num_vars == _vars.size());
     for (int i = 0; i < _num_vars; ++i) {
         variable* v = &_vars[i];
@@ -1219,9 +1098,7 @@ void ls_sampler::build_instance(std::vector<std::vector<int>>& clause_vec, const
     make_space();
     set_pre_value();
 
-#ifdef EQ2INEQ_BUILD_TABLE
     build_equal_table();  // count num of form "x <= 0 && x >= 0"
-#endif
 
     int average_lits_num = 0;  // On average, each variable exists in how many literals
 #ifdef DEBUG
@@ -1237,23 +1114,19 @@ void ls_sampler::build_instance(std::vector<std::vector<int>>& clause_vec, const
     }
     average_lits_num /= _num_vars + 1;
     use_swap_from_from_small_weight = (average_lits_num < 10);
-    // std::cout << "average_lits_num: " << average_lits_num << "\n";
 
 #if defined(DEBUG) && defined(PRINT_OCCS)
     std::sort(vec.begin(), vec.end(),
               [](const std::pair<std::string, int>& a, const std::pair<std::string, int>& b) {
-                  return a.second > b.second;  // 升序，如果需要降序则改为 a.second > b.second
+                  return a.second > b.second;
               });
 
-    // 输出排序后的结果
     for (const auto& pair : vec) {
         std::cout << pair.first << " occs: " << pair.second << std::endl;
     }
 #endif
 
-#ifdef BUILD_OCCS_CLOSURES
     build_occs_closures();
-#endif
 
     calc_var_intervals();
 
@@ -1384,12 +1257,10 @@ void ls_sampler::reduce_vars() {
                 original_var = &(_tmp_vars[original_var_idx]);
                 if (pair_x->is_in_array(original_var_idx)) {
                     new_lit.pos_coff.push_back(l->pos_coff[i]);
-                    //                var_name="_new_var_"+std::to_string(pair_x->index_of(original_var_idx));
                     var_name = "_new_var_" + original_var->var_name;
                     new_lit.pos_coff_var_idx.push_back((int)transfer_name_to_resolution_var(var_name, true, false));
                 } else if (pair_y->is_in_array(original_var_idx)) {
                     new_lit.neg_coff.push_back(l->pos_coff[i]);
-                    //                var_name="_new_var_"+std::to_string(pair_y->index_of(original_var_idx));
                     var_name = "_new_var_" + _tmp_vars[pair_x->element_at(pair_y->index_of(original_var_idx))].var_name;
                     new_lit.neg_coff_var_idx.push_back((int)transfer_name_to_resolution_var(var_name, true, false));
                 } else {
@@ -1424,7 +1295,6 @@ void ls_sampler::reduce_vars() {
             // new var
             else if (pair_x->is_in_array(original_var_idx)) {
                 int pair_idx = pair_x->index_of(original_var_idx);
-                //            var_name="_new_var_"+std::to_string(pair_idx);
                 var_name = "_new_var_" + original_var->var_name;
                 new_var = &(_resolution_vars[transfer_name_to_resolution_var(var_name, true, false)]);
                 __int128_t x_low = original_var->low_bound;
@@ -1479,7 +1349,7 @@ void ls_sampler::reduce_vars() {
     }
 }
 
-void ls_sampler::ls_sampling() {
+bool ls_sampler::ls_sampling() {
     _total_start = std::chrono::steady_clock::now();
 
     SAMPLER_TRACE(
@@ -1488,7 +1358,8 @@ void ls_sampler::ls_sampling() {
     SASSERT(_num_vars == _vars.size());
     for (variable v : _tmp_vars) {
         if (v.low_bound > v.upper_bound) {
-            return;
+            _best_found_cost = std::max(1, _best_found_cost);
+            return false;
         }
     }
 
@@ -1501,11 +1372,13 @@ void ls_sampler::ls_sampling() {
     SAMPLER_TRACE(
         print_interal_data_strcture(tout););
 
-    search();
+    const bool found = search();
+    if (!found) _best_found_cost = std::max(1, _best_found_cost);
 
 #ifdef DEBUG
-    check_solution();
+    if (found) check_solution();
 #endif
+    return found;
 }
 
 bool ls_sampler::search() {
@@ -1525,17 +1398,16 @@ bool ls_sampler::search() {
     __int128_t change_value = 0;
     _outer_layer_step = 1;
     for (_step = 1; _step < _max_step; ++_step) {
-#ifndef BAM_V2
+        if (_step % 1000 == 0 && TimeElapsed_total() > _cutoff) break;
         if (_overflow_cnt > 10 && _use_interval_move) {
 #ifdef VERBOSE
             std::cout << "restart(overflow)...\n";
 #endif
-            initialize();
-            no_improve_cnt = 0;
             _use_interval_move = false;
             is_overflow = false;
+            initialize();
+            no_improve_cnt = 0;
         }
-#endif
 
         if (is_overflow) {
             is_overflow = false;
@@ -1546,6 +1418,9 @@ bool ls_sampler::search() {
             update_sampling_interval = false;
             initialize();
             no_improve_cnt = 0;
+            // A recovery initialization can itself overflow. Its wrapped
+            // clause deltas cannot establish a satisfying assignment.
+            if (is_overflow) continue;
         }
 
         if (0 == _unsat_clauses->size()) {
@@ -1555,16 +1430,7 @@ bool ls_sampler::search() {
 #endif
             choose_value_for_pair();
             up_bool_vars();
-            SASSERT(!is_overflow);
-            return true;
-        }
-
-        if (_step % 1000 == 0 && (TimeElapsed_total() > _cutoff)) {
-#ifdef VERBOSE
-            std::cout << "_overflow_cnt = " << _overflow_cnt << "\n";
-#endif
-            std::cout << "this round time out !\n";
-            break;
+            return !is_overflow;
         }
 
         if (no_improve_cnt > 500000) {
@@ -1583,7 +1449,6 @@ bool ls_sampler::search() {
             if ((is_in_bool_search && _bool_lit_in_unsat_clause_num < _lit_in_unsat_clause_num && time_up_bool) || _bool_lit_in_unsat_clause_num == 0) {
                 enter_lia_mode();
             } else if ((!is_in_bool_search && _bool_lit_in_unsat_clause_num > 0 && time_up_lia) || (_lit_in_unsat_clause_num == _bool_lit_in_unsat_clause_num)) {
-                // SASSERT(false);
                 enter_bool_mode();
             }
 
@@ -1616,39 +1481,14 @@ bool ls_sampler::search() {
     return false;
 }
 
-void ls_sampler::update_literals_sat_steps_count() {
-    clause* cp;
-    __int128_t delta;
-    for (size_t i = 0; i < _num_clauses; ++i) {
-        cp = &(_clauses[i]);
-        for (int lit_idx : cp->literals) {
-            lit* l = &_lits[std::abs(lit_idx)];
-            if (!l->is_lia_lit)
-                continue;
-            delta = delta_lit(*l);
-            bool is_equal = l->is_equal;
-
-            if ((!is_equal && ((delta <= 0 && lit_idx > 0) || (delta > 0 && lit_idx < 0))) || (is_equal && ((delta == 0 && lit_idx > 0) || (delta != 0 && lit_idx < 0)))) {
-                l->sat_steps_count++;
-            }
-        }
-    }
-}
-
 void ls_sampler::up_bool_vars() {
     for (variable& var : _resolution_vars) {
         if (var.is_lia && _name2var.find(var.var_name) == _name2var.end()) {             // if it is an lia var and it is not in the formula
             int var_idx = (int)transfer_name_to_reduced_var(var.var_name, true, false);  // insert it into the vars
-
-            // if (var.low_bound > 0) {
-            //     _solution[var_idx] = var.low_bound;
-            // } else if (var.upper_bound < 0) {
-            //     _solution[var_idx] = var.upper_bound;
-            // } else {
-            //     _solution[var_idx] = 0;
-            // }
-
-            __int128_t random_val = random_int64_in_range(var.s_lower_bound, var.s_upper_bound);
+            const Interval domain = initialization_domain(var);
+            if (domain.start > domain.end)
+                throw std::out_of_range("reconstructed variable has no value in the sampling domain");
+            __int128_t random_val = random_int64_in_range(domain.start, domain.end);
             SASSERT(random_val >= var.low_bound && random_val <= var.upper_bound);
             _solution[var_idx] = random_val;
         }
@@ -1723,9 +1563,8 @@ void ls_sampler::choose_value_for_pair() {  // x - y = val
     pair_y_value.reserve(pair_x->size());
     variable* original_var_x;
     variable* original_var_y;
-    __int128_t z_value, upper, lower, upper_y, lower_y, new_x_value;
-    __int64_t s_upper_y, s_lower_y, s_lower, s_upper;
-    // std::cout << "pair_x->size(): " << pair_x->size() << std::endl;
+    __int128_t z_value, lower, upper_y, lower_y, new_x_value;
+    [[maybe_unused]] __int128_t upper;  // Used by debug-only bound checks.
     for (int pair_idx = 0; pair_idx < pair_x->size(); pair_idx++) {
         original_var_x = &(_tmp_vars[pair_x->element_at(pair_idx)]);
         original_var_y = &(_tmp_vars[pair_y->element_at(pair_idx)]);
@@ -1740,16 +1579,6 @@ void ls_sampler::choose_value_for_pair() {  // x - y = val
         SASSERT(upper >= lower);
 
         __int128_t random_val = lower;
-
-        // if ((lower > neg_inf_64 && upper < pos_inf_64)) {
-        //     random_val = random_int64_in_range(lower, upper);
-        // } else if (lower > neg_inf_64) {
-        //     random_val = random_int64_in_range(lower, pos_inf_64);
-        // } else if (upper < pos_inf_64) {
-        //     random_val = random_int64_in_range(neg_inf_64, upper);
-        // } else {
-        //     random_val = random_int64_in_range(neg_inf_64, pos_inf_64);
-        // }
 
         SASSERT(random_val >= lower && random_val <= upper);
         new_x_value = random_val;
@@ -1789,7 +1618,6 @@ void ls_sampler::enter_bool_mode() {
 
 // sat or unsat a clause, update the delta, dedicated for lia var
 void ls_sampler::critical_score_subscore(uint64_t var_idx, __int128_t change_value) {
-    static std::vector<int> lit_exist(_num_lits + _additional_len, 0);
     variable* var = &(_vars[var_idx]);
     lit* l;
     clause* cp;
@@ -1809,14 +1637,11 @@ void ls_sampler::critical_score_subscore(uint64_t var_idx, __int128_t change_val
         delta_old = l->delta;
         __int128_t tmp;
         is_overflow = __builtin_mul_overflow(var->literal_coff[i], change_value, &tmp) || is_overflow;
-        // SASSERT(!is_overflow);
         is_overflow = __builtin_add_overflow(l->delta, tmp, &delta_new) || is_overflow;
-        // SASSERT(!is_overflow);
         if (is_overflow && !update_sampling_interval) {
             shrinkSampleInterval(l);
         }
         pos_delta = delta_new;
-        // pos_delta = delta_new = (l->delta + var->literal_coff[i] * change_value);
         convert_to_pos_delta(pos_delta, lit_idx);
         if (pos_delta < new_future_min_delta) {
             new_future_min_delta = pos_delta;
@@ -1827,7 +1652,6 @@ void ls_sampler::critical_score_subscore(uint64_t var_idx, __int128_t change_val
             contained_in_min_delta_lit = true;
         }
         bool is_equal = l->is_equal;
-        // SASSERT(is_equal == false);
         // positive literal: the goal is to make the delta smaller (delta <= 0)
         // negative literal: the goal is to make the delta larger  (delta > 0)
         if ((!is_equal && delta_old <= 0 && delta_new > 0) || (is_equal && delta_old == 0 && delta_new != 0)) {       // make_break_in_clause + 1 means sat a literal
@@ -1912,25 +1736,21 @@ void ls_sampler::critical_score_subscore(uint64_t var_idx, __int128_t change_val
     // updating literals that contain var
     for (int i = 0; i < var->literals.size(); i++) {
         lit_idx = std::abs(var->literals[i]);
-        if (lit_exist[lit_idx] == 0) {
+        if (_updated_literals[lit_idx] == 0) {
             l = &(_lits[lit_idx]);
             __int128_t tmp;
             is_overflow = __builtin_mul_overflow(var->literal_coff[i], change_value, &tmp) || is_overflow;
-            // SASSERT(!is_overflow);
             is_overflow = __builtin_add_overflow(l->delta, tmp, &l->delta) || is_overflow;
-            // SASSERT(!is_overflow);
-            // l->delta += (var->literal_coff[i] * change_value);
             if (is_overflow && !update_sampling_interval) {
                 shrinkSampleInterval(l);
             }
-            lit_exist[lit_idx] = 1;
+            _updated_literals[lit_idx] = 1;
         }
     }
-    // SASSERT(!overflow);
-    // reset lit_exist
+    // Reset this instance's scratch flags.
     for (int i = 0; i < var->literals.size(); i++) {
         lit_idx = std::abs(var->literals[i]);
-        lit_exist[lit_idx] = 0;
+        _updated_literals[lit_idx] = 0;
     }
 }
 
@@ -1942,10 +1762,8 @@ void ls_sampler::critical_score_subscore(uint64_t var_idx) {
     __int128_t new_future_min_delta = max_int;
     int watch_lit = 0;
     int l_sign_idx;
-    lit* l;
     for (int i = 0; i < var->literals.size(); i++) {
         l_sign_idx = var->literals[i];
-        l = &(_lits[l_sign_idx]);
         convert_to_pos_delta(pos_delta, l_sign_idx);  // dtt
         if (pos_delta == 0) {                         // true to false
             make_break_in_clause = -1;
@@ -2035,21 +1853,11 @@ __int128_t ls_sampler::critical_score(uint64_t var_idx, __int128_t change_value)
         delta_old = l->delta;
         is_overflow = __builtin_mul_overflow(var->literal_coff[i], change_value, &tmp) || is_overflow;
 
-        // SAMPLER_CTRACE(
-        //     is_overflow,
-        //     tout << "var->literal_coff[i]: " << print_128(var->literal_coff[i]) << "\n";
-        //     tout << "change_value: " << print_128(change_value) << "\n";
-
-        //     print_literal(tout, *l););
-
-        // SASSERT(!is_overflow);
         is_overflow = __builtin_add_overflow(delta_old, tmp, &delta_new) || is_overflow;
-        // SASSERT(!is_overflow);
         if (is_overflow && !update_sampling_interval) {
             shrinkSampleInterval(l);
         }
 
-        // delta_new = delta_old + (var->literal_coff[i] * change_value);  // l_clause_idx means that the coff is positive, and vice versa
         if ((!l->is_equal && delta_old <= 0 && delta_new > 0) || (l->is_equal && delta_old == 0 && delta_new != 0))
             make_break_in_clause = (var->literals[i] > 0) ? (make_break_in_clause - 1) : (make_break_in_clause + 1);
         else if ((!l->is_equal && delta_old > 0 && delta_new <= 0) || (l->is_equal && delta_old != 0 && delta_new == 0))
@@ -2064,11 +1872,7 @@ __int128_t ls_sampler::critical_score(uint64_t var_idx, __int128_t change_value)
             make_break_in_clause = 0;
         }
     }
-    // SASSERT(!overflow);
     return critical_score;
-}
-
-void ls_sampler::modify_CC(uint64_t var_idx, int direction) {
 }
 
 void ls_sampler::insert_operation(int var_idx, __int128_t change_value, int& operation_idx) {
@@ -2080,25 +1884,7 @@ void ls_sampler::insert_operation(int var_idx, __int128_t change_value, int& ope
     bool has_pre_value_2 = (_pre_value_1[var_idx] != INT32_MAX && _pre_value_2[var_idx] != INT32_MAX &&
                             (future_solution == _pre_value_1[var_idx] || future_solution == _pre_value_2[var_idx]));
     if (no_pre_value || has_pre_value_1 || has_pre_value_2) {  // if the change is legal, the change is recorded
-        //    if(future_solution>=_vars[var_idx].low_bound&&future_solution<=_vars[var_idx].upper_bound){
         _operation_var_idx_vec[operation_idx] = var_idx;              // op var
-        _operation_change_value_vec[operation_idx++] = change_value;  // op val
-    }
-}
-
-void ls_sampler::insert_operation(int var_idx, __int128_t change_value, int& operation_idx, int const& flip_lit) {
-    __int128_t future_solution = _solution[var_idx] + change_value;
-    bool no_pre_value = (_pre_value_1[var_idx] == INT32_MAX && _pre_value_2[var_idx] == INT32_MAX &&
-                         future_solution >= _vars[var_idx].low_bound && future_solution <= _vars[var_idx].upper_bound);
-    bool has_pre_value_1 = (_pre_value_1[var_idx] != INT32_MAX && _pre_value_2[var_idx] == INT32_MAX &&
-                            future_solution == _pre_value_1[var_idx]);
-    bool has_pre_value_2 = (_pre_value_1[var_idx] != INT32_MAX && _pre_value_2[var_idx] != INT32_MAX &&
-                            (future_solution == _pre_value_1[var_idx] || future_solution == _pre_value_2[var_idx]));
-
-    if (no_pre_value || has_pre_value_1 || has_pre_value_2) {         // if the change is legal, the change is recorded
-                                                                      //    if(future_solution>=_vars[var_idx].low_bound&&future_solution<=_vars[var_idx].upper_bound){
-        _operation_var_idx_vec[operation_idx] = var_idx;              // op var
-        _operation_lit_idx_vec[operation_idx] = flip_lit;             // op lit
         _operation_change_value_vec[operation_idx++] = change_value;  // op val
     }
 }
@@ -2120,7 +1906,7 @@ int ls_sampler::pick_critical_move_bool() {
             lit* l = &(_lits[std::abs(l_sign_idx)]);
             if (_is_chosen_bool_var[l->delta])
                 continue;
-            if (_step > _tabulist[2 * l->delta] && _CClist[2 * l->delta] > 0) {
+            if (_step > _tabulist[2 * l->delta]) {
                 _operation_var_idx_bool_vec[operation_idx++] = (int)l->delta;
                 _is_chosen_bool_var[l->delta] = true;
             }
@@ -2168,186 +1954,94 @@ int ls_sampler::pick_critical_move_bool() {
     return -1;
 }
 
-#ifdef EQ2INEQ_BUILD_TABLE
 void ls_sampler::build_equal_table() {
-    std::map<std::string, __int128_t> hash_table;
-    bool equ_flag;
-    for (int i = 0; i < _lits.size(); ++i) {
-        lit* l = &_lits[i];
-        if (l->lits_index == 0 || !l->is_lia_lit || l->is_equal || !_lit_appear[i])
-            continue;
-        equ_flag = true;
-        if (!hash_table.empty()) {
-            for (int j = 0; j < l->pos_coff.size(); ++j) {
-                if (hash_table.find(_vars[l->pos_coff_var_idx[j]].var_name) == hash_table.end()) {
-                    equ_flag = false;
-                    break;
-                }
-                if (hash_table[_vars[l->pos_coff_var_idx[j]].var_name] != -l->pos_coff[j]) {
-                    equ_flag = false;
-                    break;
-                }
-            }
-            for (int j = 0; j < l->neg_coff.size(); ++j) {
-                if (!equ_flag)
-                    break;
-                if (hash_table.find(_vars[l->neg_coff_var_idx[j]].var_name) == hash_table.end()) {
-                    equ_flag = false;
-                    break;
-                }
-                if (hash_table[_vars[l->neg_coff_var_idx[j]].var_name] != l->neg_coff[j]) {
-                    equ_flag = false;
-                    break;
-                }
-            }
-            if (hash_table["key"] != -l->key) {
-                equ_flag = false;
-            }
-        } else {
-            equ_flag = false;
-        }
-
-        hash_table.clear();
-        for (int j = 0; j < l->pos_coff.size(); ++j) {
-            std::pair<std::string, __int128_t> t = {_vars[l->pos_coff_var_idx[j]].var_name, l->pos_coff[j]};
-            hash_table.insert(t);
-        }
-        for (int j = 0; j < l->neg_coff.size(); ++j) {
-            std::pair<std::string, __int128_t> t = {_vars[l->neg_coff_var_idx[j]].var_name, -l->neg_coff[j]};
-            hash_table.insert(t);
-        }
-        std::pair<std::string, __int128_t> t = {"key", l->key};
-        hash_table.insert(t);
-
-        if (equ_flag) {
-            _ineq_form_cnt++;
-            // std::cout << "term in equ: " << l->pos_coff.size() + l->neg_coff.size() << "\n";
-            for (int j = 0; j < l->pos_coff.size(); ++j) {
-                _vars[l->pos_coff_var_idx[j]].is_in_equal = true;
-            }
-            for (int j = 0; j < l->neg_coff.size(); ++j) {
-                _vars[l->neg_coff_var_idx[j]].is_in_equal = true;
-            }
-            _lits[i - 1].equal_pair = i;
-            _lits[i].equal_pair = i - 1;
-            std::pair<int, int> p(i - 1, i);
-            equal_table.push_back(p);
-        }
+    // a*x + k <= 0 and -(a*x + k) <= 0 imply equality only when
+    // both are asserted as positive unit clauses, not inside a disjunction.
+    std::vector<bool> positive_unit(_lits.size(), false);
+    for (const auto& cl : _clauses) {
+        if (cl.literals.size() == 1 && cl.literals[0] > 0)
+            positive_unit[cl.literals[0]] = true;
     }
-
-    TRACE(
-        "equal_table",
-        tout << "equ_table:\n";
-        for (int i = 0; i < equal_table.size(); ++i) {
-            tout << "{ " << equal_table[i].first << ", " << equal_table[i].second << " }\n";
-        });
+    using Signature = std::vector<std::pair<int, __int128_t>>;
+    std::map<Signature, int> pending;
+    _ineq_form_cnt = 0;
+    for (auto& l : _lits) l.equal_pair = -1;
+    for (size_t i = 1; i < _lits.size(); ++i) {
+        const auto& l = _lits[i];
+        if (!positive_unit[i] || l.lits_index == 0 || !l.is_lia_lit || l.is_equal || !_lit_appear[i])
+            continue;
+        Signature key{{-1, l.key}};
+        for (size_t j = 0; j < l.pos_coff.size(); ++j)
+            key.emplace_back(l.pos_coff_var_idx[j], l.pos_coff[j]);
+        for (size_t j = 0; j < l.neg_coff.size(); ++j)
+            key.emplace_back(l.neg_coff_var_idx[j], -l.neg_coff[j]);
+        std::sort(key.begin(), key.end());
+        Signature opposite = key;
+        bool overflow = false;
+        for (auto& term : opposite) {
+            if (term.second == std::numeric_limits<__int128_t>::min()) {
+                overflow = true;
+                break;
+            }
+            term.second = -term.second;
+        }
+        if (overflow) continue;
+        auto found = pending.find(opposite);
+        if (found == pending.end()) {
+            pending.emplace(std::move(key), i);
+            continue;
+        }
+        const int previous = found->second;
+        _lits[previous].equal_pair = i;
+        _lits[i].equal_pair = previous;
+        ++_ineq_form_cnt;
+        for (int idx : l.pos_coff_var_idx) _vars[idx].is_in_equal = true;
+        for (int idx : l.neg_coff_var_idx) _vars[idx].is_in_equal = true;
+        pending.erase(found);
+    }
 }
-#endif
 
 void ls_sampler::build_occs_closures() {
-    std::queue<size_t> vars_in_equal_closure;
-    std::queue<size_t> vars_in_occs_closure;
-    std::vector<bool> visited_equal(_vars.size(), false);
-    std::vector<bool> visited_occs(_vars.size(), false);
-
-    for (size_t i = 0; i < _vars.size(); ++i) {
-        if (_vars[i].is_lia) {
-            // _vars[i].init_to_zero = true;
-            if (_vars[i].occs >= 50) {
-                _vars[i].in_occs_closure = true;
-                vars_in_occs_closure.push(i);
-                visited_occs[i] = true;
-#ifdef VERBOSE
-                _num_occs_closure_vars++;
-#endif
+    // The systems are disjoint; equality closure is constructed first.
+    _num_equal_closure_vars = _num_occs_closure_vars = _num_ordinary_vars = 0;
+    for (auto& var : _vars) {
+        var.in_equal_closure = false;
+        var.in_occs_closure = false;
+    }
+    auto close = [&](bool equality) {
+        std::queue<size_t> pending;
+        auto include = [&](size_t idx) {
+            auto& var = _vars[idx];
+            if (!var.is_lia || (!equality && var.in_equal_closure)) return;
+            bool& member = equality ? var.in_equal_closure : var.in_occs_closure;
+            if (!member) {
+                member = true;
+                pending.push(idx);
             }
-            if (_vars[i].is_in_equal == true) {
-                _vars[i].in_equal_closure = true;
-                vars_in_equal_closure.push(i);
-                visited_equal[i] = true;
-#ifdef VERBOSE
-                _num_equal_closure_vars++;
-#endif
+        };
+        for (size_t i = 0; i < _vars.size(); ++i) {
+            if (equality ? _vars[i].is_in_equal : _vars[i].occs > 50) include(i);
+        }
+        while (!pending.empty()) {
+            const size_t idx = pending.front();
+            pending.pop();
+            for (int signed_idx : _vars[idx].literals) {
+                const auto& l = _lits[std::abs(signed_idx)];
+                if (!l.is_lia_lit || l.lits_index == 0 || !_lit_appear[std::abs(signed_idx)]) continue;
+                if (!equality && l.is_equal) continue;
+                for (int v : l.pos_coff_var_idx) include(v);
+                for (int v : l.neg_coff_var_idx) include(v);
             }
         }
+    };
+    close(true);
+    close(false);
+    for (const auto& var : _vars) {
+        if (!var.is_lia) continue;
+        if (var.in_equal_closure) ++_num_equal_closure_vars;
+        else if (var.in_occs_closure) ++_num_occs_closure_vars;
+        else ++_num_ordinary_vars;
     }
-
-    while (!vars_in_equal_closure.empty()) {
-        size_t var_idx = vars_in_equal_closure.front();
-        vars_in_equal_closure.pop();
-
-        for (int j = 0; j < _vars[var_idx].literals.size(); ++j) {
-            lit* l = &_lits[std::abs(_vars[var_idx].literals[j])];
-            for (size_t k = 0; k < l->pos_coff.size(); ++k) {
-                if (!visited_equal[l->pos_coff_var_idx[k]]) {
-#ifdef VERBOSE
-                    _num_equal_closure_vars++;
-#endif
-                    _vars[l->pos_coff_var_idx[k]].in_equal_closure = true;
-                    vars_in_equal_closure.push(l->pos_coff_var_idx[k]);
-                    visited_equal[l->pos_coff_var_idx[k]] = true;
-                }
-            }
-            for (size_t k = 0; k < l->neg_coff.size(); ++k) {
-                if (!visited_equal[l->neg_coff_var_idx[k]]) {
-#ifdef VERBOSE
-                    _num_equal_closure_vars++;
-#endif
-                    _vars[l->neg_coff_var_idx[k]].in_equal_closure = true;
-                    vars_in_equal_closure.push(l->neg_coff_var_idx[k]);
-                    visited_equal[l->neg_coff_var_idx[k]] = true;
-                }
-            }
-        }
-    }
-
-    while (!vars_in_occs_closure.empty()) {
-        size_t var_idx = vars_in_occs_closure.front();
-        vars_in_occs_closure.pop();
-
-        for (int j = 0; j < _vars[var_idx].literals.size(); ++j) {
-            lit* l = &_lits[std::abs(_vars[var_idx].literals[j])];
-            for (size_t k = 0; k < l->pos_coff.size(); ++k) {
-                if (!visited_occs[l->pos_coff_var_idx[k]]) {
-#ifdef VERBOSE
-                    _num_occs_closure_vars++;
-#endif
-                    _vars[l->pos_coff_var_idx[k]].in_occs_closure = true;
-                    vars_in_occs_closure.push(l->pos_coff_var_idx[k]);
-                    visited_occs[l->pos_coff_var_idx[k]] = true;
-                }
-            }
-            for (size_t k = 0; k < l->neg_coff.size(); ++k) {
-                if (!visited_occs[l->neg_coff_var_idx[k]]) {
-#ifdef VERBOSE
-                    _num_occs_closure_vars++;
-#endif
-                    _vars[l->neg_coff_var_idx[k]].in_occs_closure = true;
-                    vars_in_occs_closure.push(l->neg_coff_var_idx[k]);
-                    visited_occs[l->neg_coff_var_idx[k]] = true;
-                }
-            }
-        }
-    }
-
-#ifdef VERBOSE
-    for (size_t i = 0; i < _vars.size(); ++i) {
-        if (!(_vars[i].in_equal_closure || _vars[i].in_occs_closure)) {
-            _num_ordinary_vars++;
-        }
-    }
-#endif
-
-    TRACE("build_occs_closures", for (size_t i = 0; i < _vars.size(); ++i) {
-        if (!_vars[i].is_lia)
-            continue;
-        if (_vars[i].in_occs_closure) {
-            std::cout << "in_occs_closure: " << _vars[i].var_name << "\n";
-        } else if (_vars[i].in_equal_closure){
-            std::cout << "in_equal_closure: " << _vars[i].var_name << "\n";
-        } else {
-            std::cout << "ordinary var: " << _vars[i].var_name << "\n";
-        } });
 }
 
 /*
@@ -2356,9 +2050,7 @@ void ls_sampler::build_occs_closures() {
 */
 int ls_sampler::pick_critical_move(__int128_t& best_value) {
     __int128_t best_score, score;
-    int operation_var_idx, operation_lit_idx, best_var_idx, best_lit_idx = -1, cnt;
-    double best_lit_idx_rank, operation_lit_idx_rank;
-    int best_bit_gain = 0, curr_bit_gain = 0;
+    int operation_var_idx, best_var_idx, cnt;
     __int128_t operation_change_value, change_value;
     bool BMS = false;  // Best Move Strategy
     bool should_push_vec;
@@ -2367,7 +2059,6 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
     change_value = 0;
     uint64_t best_last_move = UINT64_MAX;
     int operation_idx = 0;
-    // 计算临界值
     for (int i = 0; i < _unsat_clauses->size(); i++) {
         clause* cl = &(_clauses[_unsat_clauses->element_at(i)]);
         for (int l_sign_ldx : cl->lia_literals) {
@@ -2375,22 +2066,21 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
             lit* l = &(_lits[l_idx]);
 
             if (l->is_equal) {
-                // SASSERT(false);
                 if (l_sign_ldx < 0) {
                     for (int var_idx : l->pos_coff_var_idx) {
                         if (_step > _tabulist[2 * var_idx]) {
-                            insert_operation(var_idx, 1, operation_idx, l_idx);
+                            insert_operation(var_idx, 1, operation_idx);
                         }
                         if (_step > _tabulist[2 * var_idx + 1]) {
-                            insert_operation(var_idx, -1, operation_idx, l_idx);
+                            insert_operation(var_idx, -1, operation_idx);
                         }
                     }
                     for (int var_idx : l->neg_coff_var_idx) {
                         if (_step > _tabulist[2 * var_idx]) {
-                            insert_operation(var_idx, 1, operation_idx, l_idx);
+                            insert_operation(var_idx, 1, operation_idx);
                         }
                         if (_step > _tabulist[2 * var_idx + 1]) {
-                            insert_operation(var_idx, -1, operation_idx, l_idx);
+                            insert_operation(var_idx, -1, operation_idx);
                         }
                     }
                 }  // delta should not be 0, while it is 0, so the var should increase 1/-1
@@ -2402,7 +2092,7 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
                         }
                         if ((l->delta < 0 && _step > _tabulist[2 * var_idx]) ||
                             (l->delta > 0 && _step > _tabulist[2 * var_idx + 1])) {
-                            insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx, l_idx);
+                            insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx);
                         }
                     }
                     for (int j = 0; j < l->neg_coff.size(); j++) {
@@ -2412,7 +2102,7 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
                         }
                         if ((l->delta > 0 && _step > _tabulist[2 * var_idx]) ||
                             (l->delta < 0 && _step > _tabulist[2 * var_idx + 1])) {
-                            insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx, l_idx);
+                            insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx);
                         }
                     }
                 }  // delta should be 0, while it is not 0, so the var should increase (-delta/coff), while (-delta%coff)==0
@@ -2433,11 +2123,9 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
                     change_value = devide(1 - l->delta, l->pos_coff[i]);
                 }
                 if (should_push_vec) {
-#ifndef BAM_V2
                     if (_use_interval_move && !(is_pb || _vars[var_idx].is_in_equal))
                         interval_move(var_idx, change_value);
-#endif
-                    insert_operation(var_idx, change_value, operation_idx, l_idx);
+                    insert_operation(var_idx, change_value, operation_idx);
                 }
                 // if l_idx>0, delta should be <=0, while it is now >0(too large), so the var should enlarge by (-delta/coff) (this is a negative value), if l_idx<0, delta should be >=1, while it is now <1(too small), so the var should enlarge by (1-delta)/coff (positive value)
             }
@@ -2455,11 +2143,9 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
                     change_value = devide(l->delta - 1, l->neg_coff[i]);
                 }
                 if (should_push_vec) {
-#ifndef BAM_V2
                     if (_use_interval_move && !(is_pb || _vars[var_idx].is_in_equal))
                         interval_move(var_idx, change_value);
-#endif
-                    insert_operation(var_idx, change_value, operation_idx, l_idx);
+                    insert_operation(var_idx, change_value, operation_idx);
                 }
                 // if l_idx>0, delta should be <=0, while it is now >0(too large), so the var should enlarge by (delta/coff) (this is a positive value since the coff is neg), if l_idx<0, the delta should be >=1, while it is now <1(too small), so the var should enlarge by (delta-1)/coff (neg value)
             }
@@ -2479,14 +2165,11 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
             int idx = mt() % (operation_idx - i);
             operation_change_value = _operation_change_value_vec[idx];
             operation_var_idx = _operation_var_idx_vec[idx];
-            operation_lit_idx = _operation_lit_idx_vec[idx];
             _operation_change_value_vec[idx] = _operation_change_value_vec[operation_idx - i - 1];
             _operation_var_idx_vec[idx] = _operation_var_idx_vec[operation_idx - i - 1];
-            _operation_lit_idx_vec[idx] = _operation_lit_idx_vec[operation_idx - i - 1];
         } else {
             operation_change_value = _operation_change_value_vec[i];
             operation_var_idx = _operation_var_idx_vec[i];
-            operation_lit_idx = _operation_lit_idx_vec[i];
         }
         score = critical_score(operation_var_idx, operation_change_value);
         int opposite_direction = (operation_change_value > 0) ? 1 : 0;  // if the change value is >0, then means it is moving forward, the opposite direction is 1(backward)
@@ -2495,14 +2178,12 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
         if (score > best_score || (score == best_score && last_move_step < best_last_move)) {
             best_score = score;
             best_var_idx = operation_var_idx;
-            best_lit_idx = operation_lit_idx;
             best_value = operation_change_value;
             best_last_move = last_move_step;
         }
     }
     // if there is untabu decreasing move
     if (best_var_idx != -1) {
-        _last_flip_lia_lit = best_lit_idx;
         return best_var_idx;
     }
     // choose from swap operations if there is no decreasing unsat critical
@@ -2515,20 +2196,17 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
         for (int i = 0; i < operation_idx; i++) {
             operation_change_value = _operation_change_value_vec[i];
             operation_var_idx = _operation_var_idx_vec[i];
-            operation_lit_idx = _operation_lit_idx_vec[i];
             score = critical_score(operation_var_idx, operation_change_value);
             int opposite_direction = (operation_change_value > 0) ? 1 : 0;
             uint64_t last_move_step = _last_move[2 * operation_var_idx + opposite_direction];
             if (score > best_score || (score == best_score && last_move_step < best_last_move)) {
                 best_score = score;
                 best_var_idx = operation_var_idx;
-                best_lit_idx = operation_lit_idx;
                 best_value = operation_change_value;
                 best_last_move = last_move_step;
             }
         }
         if (best_var_idx != -1) {
-            _last_flip_lia_lit = best_lit_idx;
             return best_var_idx;
         }
     }
@@ -2542,12 +2220,8 @@ int ls_sampler::pick_critical_move(__int128_t& best_value) {
     return -1;
 }
 
-#ifndef BAM_V2
 void ls_sampler::interval_move(uint64_t var_idx, __int128_t& change_value) {
-    // if (is_pb || _vars[var_idx].is_in_equal)  //
-    //     return;
-    __int64_t slack_val = 0;
-    __int128_t random_val = 0, delta;
+    __int128_t delta;
     __int128_t term_val = 0, coff_val = 1;
     variable* var = &(_vars[var_idx]);
     int sign_l_idx, l_idx;
@@ -2558,18 +2232,8 @@ void ls_sampler::interval_move(uint64_t var_idx, __int128_t& change_value) {
         constraint_lower_bound = _solution[var_idx] + change_value;
         // calc upper bound accroding to true lits which contain var
         for (int i = 0; i < var->literals.size(); ++i) {
-            random_val = 0;
-
             sign_l_idx = var->literals[i];
             l_idx = std::abs(sign_l_idx);
-
-#ifndef BAM_V1
-            double prob = (double)_lits[l_idx].sat_steps_count / (double)_step;
-            std::uniform_real_distribution<> dist(0.0, 1.0);
-            if (dist(mt) <= prob) {
-                continue;
-            }
-#endif
 
             delta = delta_lit(_lits[l_idx]);
             // true lit
@@ -2585,26 +2249,12 @@ void ls_sampler::interval_move(uint64_t var_idx, __int128_t& change_value) {
                 }
             }
         }  // lia lit
-        slack_val = constraint_upper_bound - constraint_lower_bound + 1;
-        // std::cout << "slack_val = " << print_128(slack_val) << "\n";
-        if (slack_val > 0) {
-            random_val = random_int64_in_range(0, slack_val);
-        }
-        change_value += random_val;
     } else if (change_value < 0) {  // upper bound = _solution[var_idx] + change_value
         constraint_upper_bound = _solution[var_idx] + change_value;
         // calc lower bound accroding to true lits which contain var
         for (int i = 0; i < var->literals.size(); ++i) {
             sign_l_idx = var->literals[i];
             l_idx = std::abs(sign_l_idx);
-
-#ifndef BAM_V1
-            double prob = (double)_lits[l_idx].sat_steps_count / (double)_step;
-            std::uniform_real_distribution<> dist(0.0, 1.0);
-            if (dist(mt) <= prob) {
-                continue;
-            }
-#endif
 
             delta = delta_lit(_lits[l_idx]);
             // true lit
@@ -2620,15 +2270,16 @@ void ls_sampler::interval_move(uint64_t var_idx, __int128_t& change_value) {
                 }
             }
         }
-        slack_val = constraint_upper_bound - constraint_lower_bound + 1;
-        // std::cout << "slack_val = " << print_128(slack_val) << "\n";
-        if (slack_val > 0) {
-            random_val = random_int64_in_range(0, slack_val);
-        }
-        change_value -= random_val;
+    }
+    // Sample the value directly: the distribution includes both endpoints and
+    // supports intervals whose width cannot be represented by int64_t.
+    if (change_value != 0 && constraint_lower_bound <= constraint_upper_bound &&
+        constraint_lower_bound >= INT64_MIN && constraint_upper_bound <= INT64_MAX) {
+        change_value = static_cast<__int128_t>(random_int64_in_range(
+            static_cast<int64_t>(constraint_lower_bound),
+            static_cast<int64_t>(constraint_upper_bound))) - _solution[var_idx];
     }
 }
-#endif
 
 // random walk
 void ls_sampler::update_clause_weight() {
@@ -2639,14 +2290,12 @@ void ls_sampler::update_clause_weight() {
             _vars[_lits[std::abs(l_sign_idx)].delta].score++;
         }
     }
-    total_clause_weight += _unsat_clauses->size();
 }
 
 void ls_sampler::smooth_clause_weight() {
     for (int i = 0; i < _num_clauses; i++) {
         if (_clauses[i].weight > 1 && !_unsat_clauses->is_in_array(i)) {
             _clauses[i].weight--;
-            total_clause_weight--;
             if (_clauses[i].sat_count == 1 && !_lits[std::abs(_clauses[i].min_delta_lit_index)].is_lia_lit) {
                 __int128_t watch_lit_idx = _lits[std::abs(_clauses[i].min_delta_lit_index)].delta;
                 _vars[watch_lit_idx].score++;
@@ -2656,8 +2305,7 @@ void ls_sampler::smooth_clause_weight() {
 }
 
 void ls_sampler::random_walk() {
-    int clause_idx, operation_idx, var_idx, lit_idx, operation_direction, best_op_lit_idx;
-    double best_op_lit_idx_rank, lit_idx_rank;
+    int clause_idx, operation_idx, var_idx, operation_direction;
     __int128_t change_value;  // measure of change
     __int128_t best_subscore = max_int;
     int best_score_bool = INT32_MIN;
@@ -2682,15 +2330,14 @@ void ls_sampler::random_walk() {
             int l_idx = std::abs(l_sign_idx);
             l = &(_lits[l_idx]);
             if (l->is_equal) {
-                // SASSERT(false);
                 if (l_sign_idx < 0) {  // negative literals means inequality
                     for (int var_idx : l->pos_coff_var_idx) {
-                        insert_operation(var_idx, 1, operation_idx, l_idx);
-                        insert_operation(var_idx, -1, operation_idx, l_idx);
+                        insert_operation(var_idx, 1, operation_idx);
+                        insert_operation(var_idx, -1, operation_idx);
                     }
                     for (int var_idx : l->neg_coff_var_idx) {
-                        insert_operation(var_idx, 1, operation_idx, l_idx);
-                        insert_operation(var_idx, -1, operation_idx, l_idx);
+                        insert_operation(var_idx, 1, operation_idx);
+                        insert_operation(var_idx, -1, operation_idx);
                     }
                 }  // delta should not be 0, while it is 0, so the var should increase 1/-1
                 else {  // positive literals means equality
@@ -2699,14 +2346,14 @@ void ls_sampler::random_walk() {
                         if ((l->delta % l->pos_coff[j]) != 0) {
                             continue;
                         }
-                        insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx, l_idx);
+                        insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx);
                     }
                     for (int j = 0; j < l->neg_coff.size(); j++) {
                         int var_idx = l->neg_coff_var_idx[j];
                         if ((l->delta % l->neg_coff[j]) != 0) {
                             continue;
                         }
-                        insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx, l_idx);
+                        insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx);
                     }
                 }  // delta should be 0, while it is not 0, so the var should increase (-delta/coff), while (-delta%coff)==0
                 continue;
@@ -2715,18 +2362,12 @@ void ls_sampler::random_walk() {
             for (int k = 0; k < l->pos_coff.size(); k++) {
                 var_idx = l->pos_coff_var_idx[k];
                 change_value = (l_sign_idx > 0) ? devide(-l->delta, l->pos_coff[k]) : devide(1 - l->delta, l->pos_coff[k]);
-                // #ifdef INTERVAL_MOVE
-                //                 interval_move(var_idx, change_value);
-                // #endif
-                insert_operation(var_idx, change_value, operation_idx, l_idx);
+                insert_operation(var_idx, change_value, operation_idx);
             }
             for (int k = 0; k < l->neg_coff.size(); k++) {
                 var_idx = l->neg_coff_var_idx[k];
                 change_value = (l_sign_idx > 0) ? devide(l->delta, l->neg_coff[k]) : devide(l->delta - 1, l->neg_coff[k]);
-                // #ifdef INTERVAL_MOVE
-                //                 interval_move(var_idx, change_value);
-                // #endif
-                insert_operation(var_idx, change_value, operation_idx, l_idx);
+                insert_operation(var_idx, change_value, operation_idx);
             }
         }
         for (int l_idx : cp->bool_literals) {
@@ -2743,21 +2384,11 @@ void ls_sampler::random_walk() {
     // choose the best operation
     for (int i = 0; i < operation_idx; i++) {  // lia operations
         var_idx = _operation_var_idx_vec[i];
-        lit_idx = _operation_lit_idx_vec[i];
-        best_op_lit_idx = _operation_lit_idx_vec[best_operation_idx];
         change_value = _operation_change_value_vec[i];
         subscore = critical_subscore(var_idx, change_value);  // dscore
         operation_direction = (change_value > 0) ? 0 : 1;
         last_move_step = _last_move[2 * var_idx + (operation_direction + 1) % 2];
-#ifdef PROB_GUIDED
-        best_op_lit_idx_rank = _lits[best_op_lit_idx].delta <= 0 ? (1 - _lits[best_op_lit_idx].prob) : _lits[best_op_lit_idx].prob;
-        lit_idx_rank = _lits[lit_idx].delta <= 0 ? (1 - _lits[lit_idx].prob) : _lits[lit_idx].prob;
-#endif
-        if (subscore < best_subscore || (subscore == best_subscore && last_move_step < best_last_move)
-#ifdef PROB_GUIDED
-            || (subscore == best_subscore && lit_idx_rank > best_op_lit_idx_rank)
-#endif
-        ) {
+        if (subscore < best_subscore || (subscore == best_subscore && last_move_step < best_last_move)) {
             best_subscore = subscore;  // dscore
             best_last_move = last_move_step;
             best_operation_idx = i;  // op id
@@ -2779,7 +2410,6 @@ void ls_sampler::random_walk() {
     }
     if (operation_idx_bool == 0 || (operation_idx > 0 && operation_idx_bool > 0 && !is_in_bool_search)) {  // only lia operation
         var_idx = _operation_var_idx_vec[best_operation_idx];
-        lit_idx = _operation_lit_idx_vec[best_operation_idx];
         change_value = _operation_change_value_vec[best_operation_idx];
     } else {  // only bool operation
         var_idx = _operation_var_idx_bool_vec[best_operation_idx_bool];
@@ -2787,11 +2417,6 @@ void ls_sampler::random_walk() {
     }
 
     critical_move(var_idx, change_value);
-    _last_flip_lia_lit = lit_idx;
-    // if (_last_flip_lia_lit > 0 && _lits[abs(_last_flip_lia_lit)].equal_pair != -1 && _lits[_lits[abs(_last_flip_lia_lit)].equal_pair].delta > 0) {
-    //     SASSERT(_lits[abs(_last_flip_lia_lit)].delta <= 0);
-    //     equal_move(_last_flip_lia_lit, var_idx);
-    // }
 }
 
 /*
@@ -2815,10 +2440,7 @@ __int128_t ls_sampler::critical_subscore(uint64_t var_idx, __int128_t change_val
             contained_in_min_delta_lit = true;
         }
         is_overflow = __builtin_mul_overflow(change_value, var->literal_coff[i], &tmp1) || is_overflow;
-        // SASSERT(!is_overflow);
         is_overflow = __builtin_add_overflow(_lits[std::abs(lit_idx)].delta, tmp1, &delta_new) || is_overflow;
-        // SASSERT(!is_overflow);
-        // delta_new = _lits[std::abs(lit_idx)].delta + (change_value * var->literal_coff[i]);
 
         if (is_overflow && !update_sampling_interval) {
             shrinkSampleInterval(&_lits[std::abs(lit_idx)]);
@@ -2833,12 +2455,8 @@ __int128_t ls_sampler::critical_subscore(uint64_t var_idx, __int128_t change_val
             clause* cp = &(_clauses[l_clause_idx]);
             if (new_future_min_delta <= cp->min_delta) {
                 is_overflow = __builtin_sub_overflow(new_future_min_delta, cp->min_delta, &tmp1) || is_overflow;
-                // SASSERT(!is_overflow);
                 is_overflow = __builtin_mul_overflow(tmp1, cp->weight, &tmp2) || is_overflow;
-                // SASSERT(!is_overflow);
                 is_overflow = __builtin_add_overflow(critical_subscore, tmp2, &critical_subscore) || is_overflow;
-                // SASSERT(!is_overflow);
-                // critical_subscore += (new_future_min_delta - cp->min_delta) * cp->weight;  // dscore
             } else if (contained_in_min_delta_lit) {
                 for (int lit_idx_in_cp : cp->literals) {
                     if (!_lit_occur->is_in_array(std::abs(lit_idx_in_cp))) {
@@ -2850,19 +2468,14 @@ __int128_t ls_sampler::critical_subscore(uint64_t var_idx, __int128_t change_val
                     }
                 }
                 is_overflow = __builtin_sub_overflow(new_future_min_delta, cp->min_delta, &tmp1) || is_overflow;
-                // SASSERT(!is_overflow);
                 is_overflow = __builtin_mul_overflow(tmp1, cp->weight, &tmp2) || is_overflow;
-                // SASSERT(!is_overflow);
                 is_overflow = __builtin_add_overflow(critical_subscore, tmp2, &critical_subscore) || is_overflow;
-                // SASSERT(!is_overflow);
-                // critical_subscore += (new_future_min_delta - cp->min_delta) * cp->weight;
             }  // if new_future_min_delta > cp->min_delta and var_idx belongs to the min_delta_lit
             new_future_min_delta = max_int;
             contained_in_min_delta_lit = false;
             _lit_occur->clear();
         }
     }
-    // SASSERT(!overflow);
     return critical_subscore;
 }
 
@@ -2871,7 +2484,6 @@ void ls_sampler::critical_move(uint64_t var_idx, __int128_t change_value) {
     if (_vars[var_idx].is_lia) {
         critical_score_subscore(var_idx, change_value);
         is_overflow = __builtin_add_overflow(_solution[var_idx], change_value, &_solution[var_idx]) || is_overflow;
-        // SASSERT(!is_overflow);
     } else {
         int origin_score = _vars[var_idx].score;
         critical_score_subscore(var_idx);
@@ -2883,22 +2495,11 @@ void ls_sampler::critical_move(uint64_t var_idx, __int128_t change_value) {
     if (_vars[var_idx].is_lia) {
         _last_move[2 * var_idx + direction] = _step;
         _tabulist[var_idx * 2 + (direction + 1) % 2] = _step + 3 + mt() % 10;
-        if (CC_mode != -1) {
-            modify_CC(var_idx, direction);
-        }
     } else {
         _last_move[2 * var_idx] = _outer_layer_step;
         _tabulist[2 * var_idx] = _outer_layer_step + 1 + mt() % 3;
-        if (CC_mode != -1) {
-            modify_CC(var_idx, direction);
-        }
         _outer_layer_step++;
     }
-#if !defined(BAM_V2) && !defined(BAM_V1)
-    if (_vars[var_idx].is_lia && _use_interval_move) {
-        update_literals_sat_steps_count();
-    }
-#endif
 }
 
 void ls_sampler::add_swap_operation(int& operation_idx) {
@@ -2911,15 +2512,14 @@ void ls_sampler::add_swap_operation(int& operation_idx) {
         int l_idx = std::abs(l_sign_idx);
         l = &(_lits[l_idx]);
         if (l->is_equal) {
-            // SASSERT(false);
             if (l->delta == 0 && l_sign_idx < 0) {
                 for (int var_idx : l->pos_coff_var_idx) {
-                    insert_operation(var_idx, 1, operation_idx, l_idx);
-                    insert_operation(var_idx, -1, operation_idx, l_idx);
+                    insert_operation(var_idx, 1, operation_idx);
+                    insert_operation(var_idx, -1, operation_idx);
                 }
                 for (int var_idx : l->neg_coff_var_idx) {
-                    insert_operation(var_idx, 1, operation_idx, l_idx);
-                    insert_operation(var_idx, -1, operation_idx, l_idx);
+                    insert_operation(var_idx, 1, operation_idx);
+                    insert_operation(var_idx, -1, operation_idx);
                 }
             }  // delta should not be 0, while it is 0, so the var should increase 1/-1
             else if (l->delta != 0 && l_sign_idx > 0) {
@@ -2928,14 +2528,14 @@ void ls_sampler::add_swap_operation(int& operation_idx) {
                     if ((l->delta % l->pos_coff[j]) != 0) {
                         continue;
                     }
-                    insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx, l_idx);
+                    insert_operation(var_idx, (-l->delta / l->pos_coff[j]), operation_idx);
                 }
                 for (int j = 0; j < l->neg_coff.size(); j++) {
                     int var_idx = l->neg_coff_var_idx[j];
                     if ((l->delta % l->neg_coff[j]) != 0) {
                         continue;
                     }
-                    insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx, l_idx);
+                    insert_operation(var_idx, (l->delta / l->neg_coff[j]), operation_idx);
                 }
             }  // delta should be 0, while it is not 0, so the var should increase (-delta/coff), while (-delta%coff)==0
         } else if ((l->delta > 0 && l_sign_idx > 0) || (l->delta <= 0 && l_sign_idx < 0)) {  // determine a false literal
@@ -2947,7 +2547,7 @@ void ls_sampler::add_swap_operation(int& operation_idx) {
                 else {
                     change_value = devide(l->delta - 1, l->neg_coff[i]);
                 }  // delta should >=1, while it is now <=0, it should enlarge by (1-delta/-coff) neg
-                insert_operation(var_idx, change_value, operation_idx, l_idx);
+                insert_operation(var_idx, change_value, operation_idx);
             }
             for (int i = 0; i < l->pos_coff.size(); i++) {
                 var_idx = l->pos_coff_var_idx[i];
@@ -2958,7 +2558,7 @@ void ls_sampler::add_swap_operation(int& operation_idx) {
                     change_value = devide(1 - l->delta, l->pos_coff[i]);
                 }  // delta should >=1, while it is now <=0, it should enlarge by (1-delta/coff) pos
 
-                insert_operation(var_idx, change_value, operation_idx, l_idx);  // do not consider tabu here
+                insert_operation(var_idx, change_value, operation_idx);  // do not consider tabu here
             }
         }
     }
@@ -3129,7 +2729,7 @@ bool ls_sampler::check_solution() {
             unsat_num++;
         }
     }
-#ifdef VERBOSE&& DEBUG
+#if defined(VERBOSE) && defined(DEBUG)
 
     for (int var_idx = 0; var_idx < _vars.size(); var_idx++) {
         if (_solution[var_idx] > _vars[var_idx].upper_bound || _solution[var_idx] < _vars[var_idx].low_bound) {
@@ -3197,34 +2797,11 @@ void ls_sampler::print_var_solution(std::string& var_name, std::string& var_valu
         return;
     }  // the var exists in _vars
     else {
-        // __int128_t random_val = random_int64_in_range(_tmp_vars[origin_var_idx].lower_bound, _tmp_vars[origin_var_idx].upper_bound);
         __int128_t random_val = _tmp_vars[origin_var_idx].low_bound;
         SASSERT(_tmp_vars[origin_var_idx].low_bound <= random_val && random_val <= _tmp_vars[origin_var_idx].upper_bound);
         var_value = print_128(random_val);
         return;
     }  // the var does not exist in reduced formula
-}
-
-void ls_sampler::print_move_status(std::ostream& out, int v_idx, __int128_t change_val) {
-    out << "status:\n";
-    int unsat_cluase_num = _unsat_clauses->size();
-    out << "unsat clause num: " << unsat_cluase_num << "\n";
-    out << "unsat clauses:\n";
-    for (int i = 0; i < unsat_cluase_num; ++i) {
-        out << _unsat_clauses->element_at(i) << " ";
-    }
-    out
-        << "\n";
-    out << "var: " << _vars[v_idx].var_name << "; ";
-    out << "change_val: " << print_128(change_val) << "\n";
-}
-
-void ls_sampler::print_vars(std::ostream& out) {
-    out << "print vars:\n";
-    for (int i = 0; i < _num_vars; ++i) {
-        variable* v = &_vars[i];
-        out << v->var_name << " = " << print_128(_solution[i]) << "; ";
-    }
 }
 
 void ls_sampler::print_interal_data_strcture(std::ostream& out) {
@@ -3304,12 +2881,6 @@ void ls_sampler::print_literal(std::ostream& out, lit& l) {
     if (!l.is_lia_lit) {
         out << _vars[l.delta].var_name << "\n";
     } else {
-        // for (int i = 0; i < l.pos_coff.size(); i++) {
-        //     out << "( " << print_128(l.pos_coff[i]) << " * " << _vars[l.pos_coff_var_idx[i]].var_name << " ) + ";
-        // }
-        // for (int i = 0; i < l.neg_coff.size(); i++) {
-        //     out << "( -" << print_128(l.neg_coff[i]) << " * " << _vars[l.neg_coff_var_idx[i]].var_name << " ) + ";
-        // }
         for (int i = 0; i < l.pos_coff.size(); i++) {
             out << "( " << print_128(l.pos_coff[i]) << " * " << print_128(_solution[l.pos_coff_var_idx[i]]) << " ) + ";
         }
@@ -3318,26 +2889,6 @@ void ls_sampler::print_literal(std::ostream& out, lit& l) {
         }
         out << "( " << print_128(l.key) << " ) " << (l.is_equal ? "==" : "<=") << " 0\n";
     }
-}
-
-void ls_sampler::print_formula(std::ostream& out) {
-    for (int i = 0; i < _num_clauses; i++) {
-        clause* cl = &(_clauses[i]);
-        out << i << "\n";
-        for (int l_idx : cl->literals) {
-            if (l_idx < 0) {
-                out << "neg: ";
-            }
-            print_literal(out, _lits[std::abs(l_idx)]);
-        }
-        out << "\n";
-    }
-}
-
-void ls_sampler::print_result() {
-    std::cout << "--------------------- result ---------------------\n";
-    std::cout << "total time: " << TimeElapsed_total() << std::endl;
-    std::cout << "random seed: " << _random_seed << "\n";
 }
 
 }  // namespace sampler
